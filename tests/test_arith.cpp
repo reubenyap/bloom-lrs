@@ -84,18 +84,27 @@ int main() {
         assert(from_ntt(acc) == sum);
     }
 
-    // fold against a direct per-entry computation.
-    Ring ring{128, std::vector<uint16_t>(128 * 50)};
-    for (auto& v : ring.coeffs) v = uint16_t(x.uniform_mod(P));
-    std::vector<uint32_t> phi(8 * 128);
-    for (auto& v : phi) v = x.uniform_mod(Q);
-    auto f = fold(phi, 8, ring);
+    // fold and fold_step against direct per-entry computations mod p.
+    const std::size_t len = 128, ncols = 8 * 40;
+    std::vector<uint16_t> cols(ncols * len), phi(8 * len);
+    for (auto& v : cols) v = uint16_t(x.uniform_mod(P));
+    for (auto& v : phi) v = uint16_t(x.uniform_mod(P));
+    phi[0] = P - 1; phi[1] = P / 2; phi[2] = P / 2 + 1; cols[0] = P - 1; cols[1] = P - 1; cols[2] = 0;
+    auto dot = [&](std::size_t i, std::size_t c) {
+        uint64_t s = 0;
+        for (std::size_t r = 0; r < len; r++) s += uint64_t(phi[i * len + r]) * cols[c * len + r];
+        return uint16_t(s % P);
+    };
+    const auto f = fold(phi, 8, cols, len), g = fold_step(phi, cols, len);
+    const std::size_t M = ncols / 8;
     for (std::size_t i = 0; i < 8; i++)
-        for (std::size_t c = 0; c < ring.size(); c++) {
-            uint32_t want = 0;
-            for (std::size_t r = 0; r < 128; r++) want = add_q(want, mul_q(phi[i * 128 + r], ring.coeffs[c * 128 + r]));
-            assert(f[i * ring.size() + c] == want);
+        for (std::size_t c = 0; c < ncols; c++) {
+            assert(f[i * ncols + c] == dot(i, c));
+            assert(g[(c % M) * 64 + i * 8 + c / M] == dot(i, c));
         }
+    set_fold_threads(3);
+    assert(fold(phi, 8, cols, len) == f && fold_step(phi, cols, len) == g);
+    set_fold_threads(1);
 
     std::puts("all arithmetic tests passed");
 }

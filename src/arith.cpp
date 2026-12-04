@@ -1,6 +1,7 @@
 #include "bloom/arith.h"
 
 #include <algorithm>
+#include <thread>
 
 namespace bloom {
 
@@ -187,38 +188,64 @@ Poly from_ntt(const NttPoly& in) {
 }
 
 
-std::vector<uint32_t> fold(std::span<const uint32_t> phi, std::size_t rows, const Ring& ring) {
-    const std::size_t nd = ring.nd, n = ring.size();
-    std::vector<uint32_t> out(rows * n);
-    // Each product < 2^32 * 2^16 = 2^48, so a uint64 sum of up to 2^16 terms cannot overflow (nd <= 128 here).
-    for (std::size_t c = 0; c < n; c++) {
-        const uint16_t* pk = &ring.coeffs[c * nd];
-        for (std::size_t i = 0; i < rows; i++) {
-            const uint32_t* f = &phi[i * nd];
-            uint64_t acc = 0;
-            for (std::size_t r = 0; r < nd; r++) acc += uint64_t(f[r]) * pk[r];
-            out[i * n + c] = uint32_t(acc % Q);
-        }
+namespace {
+
+unsigned fold_threads = 1;
+constexpr std::size_t MAXLEN = 128;
+
+// Centred phi (|phi| <= p/2) against the byte halves of a column: each sum is below 128 * 2^15 * 2^8 = 2^30,
+// so int32 accumulators suffice and the int16 x int16 -> int32 pattern vectorises (pmaddwd).
+inline void dots(const int16_t* ph, std::size_t rows, std::size_t len, const uint16_t* col, uint16_t* out,
+                 std::size_t stride) {
+    int16_t lo[MAXLEN], hi[MAXLEN];
+    for (std::size_t r = 0; r < len; r++) { lo[r] = int16_t(col[r] & 0xff); hi[r] = int16_t(col[r] >> 8); }
+    for (std::size_t i = 0; i < rows; i++) {
+        const int16_t* f = ph + i * len;
+        int32_t a = 0, b = 0;
+        for (std::size_t r = 0; r < len; r++) { a += int32_t(f[r]) * lo[r]; b += int32_t(f[r]) * hi[r]; }
+        const int64_t v = (int64_t(b) * 256 + a) % int64_t(P);
+        out[i * stride] = uint16_t(v < 0 ? v + P : v);
     }
+}
+
+std::vector<int16_t> centre(std::span<const uint16_t> phi) {
+    std::vector<int16_t> c(phi.size());
+    for (std::size_t i = 0; i < phi.size(); i++) c[i] = int16_t(phi[i] > P / 2 ? int32_t(phi[i]) - int32_t(P) : phi[i]);
+    return c;
+}
+
+template <class F>
+void parallel_for(std::size_t n, const F& f) {
+    const std::size_t t = std::min<std::size_t>(fold_threads, n / 512 + 1);
+    if (t <= 1) { f(0, n); return; }
+    std::vector<std::thread> pool;
+    for (std::size_t i = 0; i < t; i++) pool.emplace_back([&, i] { f(n * i / t, n * (i + 1) / t); });
+    for (auto& th : pool) th.join();
+}
+
+} // namespace
+
+void set_fold_threads(unsigned n) { fold_threads = n ? n : 1; }
+
+std::vector<uint16_t> fold(std::span<const uint16_t> phi, std::size_t rows, std::span<const uint16_t> cols, std::size_t len) {
+    const std::size_t ncols = cols.size() / len;
+    const auto ph = centre(phi);
+    std::vector<uint16_t> out(rows * ncols);
+    parallel_for(ncols, [&](std::size_t lo, std::size_t hi) {
+        for (std::size_t c = lo; c < hi; c++) dots(ph.data(), rows, len, &cols[c * len], &out[c], ncols);
+    });
     return out;
 }
 
-std::vector<uint32_t> fold32(std::span<const uint32_t> phi, std::size_t rows, std::span<const uint32_t> T) {
-    const std::size_t M = T.size() / D;
-    std::vector<uint32_t> out(rows * M);
-    // Split T entries into 16-bit halves so each product is < 2^48 and D = 64 of them fit a uint64.
-    std::vector<uint64_t> lo(M), hi(M);
-    for (std::size_t i = 0; i < rows; i++) {
-        std::fill(lo.begin(), lo.end(), 0);
-        std::fill(hi.begin(), hi.end(), 0);
-        for (std::size_t t = 0; t < D; t++) {
-            const uint64_t f = phi[i * D + t];
-            const uint32_t* row = &T[t * M];
-            for (std::size_t c = 0; c < M; c++) { lo[c] += f * (row[c] & 0xffff); hi[c] += f * (row[c] >> 16); }
-        }
-        for (std::size_t c = 0; c < M; c++)
-            out[i * M + c] = uint32_t(((hi[c] % Q) * 65536 + lo[c] % Q) % Q);
-    }
+std::vector<uint16_t> fold_step(std::span<const uint16_t> phi, std::span<const uint16_t> cols, std::size_t len) {
+    constexpr std::size_t L = 8, DT = 8;
+    const std::size_t M = cols.size() / len / DT;
+    const auto ph = centre(phi);
+    std::vector<uint16_t> out(M * L * DT);
+    parallel_for(M, [&](std::size_t lo, std::size_t hi) {
+        for (std::size_t r = lo; r < hi; r++)
+            for (std::size_t a = 0; a < DT; a++) dots(ph.data(), L, len, &cols[(a * M + r) * len], &out[r * L * DT + a], DT);
+    });
     return out;
 }
 

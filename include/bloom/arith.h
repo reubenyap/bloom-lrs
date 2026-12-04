@@ -49,13 +49,17 @@ struct Ring {
     std::size_t size() const { return nd ? coeffs.size() / nd : 0; }
 };
 
-// Verifier/prover's linear-in-N kernel (BLOOM Fig. 1, first recursion step):
-// out[i*N + c] = <phi_i, pk_c> mod q for each of the `rows` challenge vectors phi_i in Z_q^nd.
-// phi is row-major rows x nd. Cost: rows * nd * N multiply-adds.
-std::vector<uint32_t> fold(std::span<const uint32_t> phi, std::size_t rows, const Ring& ring);
+// The linear-in-N kernels (BLOOM Figs. 8-9). The ring relation T v = A s holds mod p, so every recursion
+// challenge and every folded matrix lives mod p (the proof lifts each check to mod q by a factor q2).
+// Columns are contiguous, of length len <= 128; phi entries are in [0, p).
 
-// Later recursion steps (BLOOM Fig. 8): T is a D x M matrix mod q, row-major.
-// out[i*M + c] = <phi_i, T[:, c]> mod q for `rows` vectors phi_i in Z_q^D.
-std::vector<uint32_t> fold32(std::span<const uint32_t> phi, std::size_t rows, std::span<const uint32_t> T);
+// out[i*ncols + c] = <phi_i, col_c> mod p.
+std::vector<uint16_t> fold(std::span<const uint16_t> phi, std::size_t rows, std::span<const uint16_t> cols, std::size_t len);
+
+// One recursion step with l = 8 challenges and d~ = 8: from the M columns of T_j (column a*M/8 + r, a < 8)
+// to the M/8 columns of T_{j+1}: out[r*64 + i*8 + a] = <phi_i, col_{a*M/8 + r}> mod p.
+std::vector<uint16_t> fold_step(std::span<const uint16_t> phi, std::span<const uint16_t> cols, std::size_t len);
+
+void set_fold_threads(unsigned n); // default 1; the kernels split columns across threads for large rings
 
 } // namespace bloom

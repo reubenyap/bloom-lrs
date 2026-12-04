@@ -42,6 +42,15 @@ Poly const_poly(uint32_t v) { Poly p{}; p[0] = v; return p; }
 Poly poly_of(const int64_t* v) { Poly p; for (std::size_t i = 0; i < D; i++) p[i] = from_int(v[i]); return p; }
 Poly poly_of(const uint32_t* v) { Poly p; std::memcpy(p.data(), v, sizeof p); return p; }
 void add_to(Poly& a, const Poly& b) { a = poly_add(a, b); }
+Poly mul_ones(const Poly& a) { // a * (1 + X + ... + X^{d-1}): coefficient j is sum_{i<=j} a_i - sum_{i>j} a_i
+    uint64_t total = 0;
+    for (auto c : a) total += c;
+    const uint32_t tot = uint32_t(total % Q);
+    Poly r;
+    uint32_t pre = 0;
+    for (std::size_t j = 0; j < D; j++) { pre = add_q(pre, a[j]); r[j] = sub_q(add_q(pre, pre), tot); }
+    return r;
+}
 Poly tr(const Poly& a) { return poly_scale(poly_add(a, sigma(a)), INV2); } // sigma-trace (LNP22 Lemma 4.7)
 
 PolyVec matvec(const std::vector<NttPoly>& M, std::size_t rows, std::size_t cols, const Poly* x) {
@@ -213,18 +222,19 @@ int rice_k(double s) { return int(std::floor(std::log2(s))); }
 
 // One Type-2 batching row r: G_r(x, c) = Q2 + c*L1 + c^2*K0, homogeneous of degree 2 in (x, c).
 struct Row {
-    Poly sga;                 // sigma(gamma) on coefficients 1..d-1 of the sign b       (S1 integrality)
+    // Public polynomials enter only through products, so they are kept in the NTT domain.
+    NttPoly sga;              // sigma(gamma) on coefficients 1..d-1 of the sign b       (S1 integrality)
     uint32_t gb;              // weight of <x, x - 1> = 0                                (S1)-(S3) binary
     std::vector<uint32_t> gc; // selector sums, k+1                                      (S3)
-    PolyVec sgd;              // zero padding of u'_1..u'_k                              (S3)
-    PolyVec srho;             // sigma(R^T gamma), m1 polys                              range proof
+    std::vector<NttPoly> sgd; // zero padding of u'_1..u'_k                              (S3)
+    std::vector<NttPoly> srho;// sigma(R^T gamma), m1 polys                              range proof
     uint32_t rhob;            // R^T gamma on the sign's constant coefficient
-    PolyVec sgy;              // sigma(gamma) on the range mask, NY polys
+    std::vector<NttPoly> sgy; // sigma(gamma) on the range mask, NY polys
     uint32_t k0;              // <gamma, z3>
-    Poly pi1;                 // sum_i gamma_i X^{(i-1) d~}, level 1                     (S5)
-    PolyVec spsi;             // sigma(A^T psi) folded through A s': n polys            (S5)
-    PolyVec pis, spsis;       // levels 2..k                                             (S5)
-    Poly stau, sgk;           // last level: sigma(T_k^T gamma), sigma(gamma)            (S5)
+    NttPoly pi1;              // sum_i gamma_i X^{(i-1) d~}, level 1                     (S5)
+    std::vector<NttPoly> spsi;// sigma(psi) against A s': n polys                        (S5)
+    std::vector<NttPoly> pis, spsis; // levels 2..k                                      (S5)
+    NttPoly stau, sgk;        // last level: sigma(T_k^T gamma), sigma(gamma)            (S5)
 };
 
 struct Ctx {
@@ -233,11 +243,12 @@ struct Ctx {
     Rows rows;
     std::size_t rcols;
     std::vector<int8_t> R;              // RP x rcols range-proof challenge, entries in {-1, 0, 1}
-    std::vector<uint32_t> phi0;         // L x nd, already multiplied by q2
-    std::vector<std::vector<uint32_t>> phis; // levels 2..k: L x D each
-    std::vector<uint32_t> Tk;           // D x D after the last fold (k >= 1)
+    std::vector<uint16_t> phi0;         // L x nd recursion challenges, mod p
+    std::vector<std::vector<uint16_t>> phis; // levels 2..k: L x D each, mod p
+    std::vector<uint16_t> Tk;           // last folded matrix, D columns of length D (k >= 1)
     std::vector<Row> rows_;
-    PolyVec mu, h, uq;                  // Type-1 batching, garbage openings, tag lifted to R_q
+    std::vector<NttPoly> mu;            // Type-1 batching
+    PolyVec h, uq;                      // garbage openings, tag lifted to R_q
     Poly ones, sones;
 
     Ctx(const PublicParams& pp_) : pp(pp_), P(pp_.prm), rows{pp_.prm.k}, rcols(pp_.prm.m1 * D + 1) {
@@ -259,13 +270,13 @@ struct Ctx {
     void draw_phi0(Transcript& tr) {
         Shake128 x = tr.challenge(2);
         phi0.resize(L * P.n * D);
-        for (auto& v : phi0) v = mul_q(x.uniform_mod(Q), Q2); // q2 * phi lifts "= mod p" to "= mod q"
+        for (auto& v : phi0) v = uint16_t(x.uniform_mod(bloom::P));
     }
 
-    std::vector<uint32_t> draw_phis(Transcript& tr, std::size_t level) {
+    std::vector<uint16_t> draw_phis(Transcript& tr, std::size_t level) {
         Shake128 x = tr.challenge(uint8_t(10 + level));
-        std::vector<uint32_t> v(L * D);
-        for (auto& c : v) c = x.uniform_mod(Q);
+        std::vector<uint16_t> v(L * D);
+        for (auto& c : v) c = uint16_t(x.uniform_mod(bloom::P));
         return v;
     }
 
@@ -280,101 +291,122 @@ struct Ctx {
             r.gc = vec(k + 1);
             Poly ga{};
             for (std::size_t i = 1; i < D; i++) ga[i] = u();
-            r.sga = sigma(ga);
+            r.sga = to_ntt(sigma(ga));
             for (std::size_t i = 0; i < k; i++) {
                 Poly gd{};
                 for (std::size_t j = DT; j < D; j++) gd[j] = u();
-                r.sgd.push_back(sigma(gd));
+                r.sgd.push_back(to_ntt(sigma(gd)));
             }
             const auto gf = vec(RP);
-            std::vector<int64_t> rho(rcols, 0);
+            // rho = R^T gamma. Gamma is split into 16-bit halves so int32 sums (< 2^24) vectorise.
+            std::vector<int32_t> lo(rcols, 0), hi(rcols, 0);
             for (std::size_t j = 0; j < RP; j++) {
                 const int8_t* row = &R[j * rcols];
-                const int64_t g = gf[j];
-                for (std::size_t c = 0; c < rcols; c++) rho[c] += row[c] * g;
+                const int32_t gl = int32_t(gf[j] & 0xffff), gh = int32_t(gf[j] >> 16);
+                for (std::size_t c = 0; c < rcols; c++) { lo[c] += row[c] * gl; hi[c] += row[c] * gh; }
             }
-            for (std::size_t i = 0; i < m1; i++) r.srho.push_back(sigma(poly_of(&rho[i * D])));
+            std::vector<int64_t> rho(rcols);
+            for (std::size_t c = 0; c < rcols; c++) rho[c] = int64_t(hi[c]) * 65536 + lo[c];
+            for (std::size_t i = 0; i < m1; i++) r.srho.push_back(to_ntt(sigma(poly_of(&rho[i * D]))));
             r.rhob = from_int(rho[m1 * D]);
-            for (std::size_t t = 0; t < NY; t++) r.sgy.push_back(sigma(poly_of(&gf[t * D])));
+            for (std::size_t t = 0; t < NY; t++) r.sgy.push_back(to_ntt(sigma(poly_of(&gf[t * D]))));
             uint64_t k0 = 0;
             for (std::size_t j = 0; j < RP; j++) k0 = (k0 + uint64_t(gf[j]) * from_int(z3[j])) % Q;
             r.k0 = uint32_t(k0);
 
-            std::vector<uint32_t> psi(nd);
-            if (k == 0) { // T' v' = A' s' over Z_q^{nd}, batched by one gamma in Z_q^{nd}
-                for (auto& c : psi) c = mul_q(u(), Q2);
-                auto tau = fold(psi, 1, ring); // N = D columns
-                r.stau = sigma(poly_of(tau.data()));
+            // Membership (S5). Every check holds mod p, so its gammas are drawn mod p and the statement is
+            // multiplied by q2 to make it a relation mod q.
+            auto up = [&] { return uint16_t(x.uniform_mod(bloom::P)); };
+            auto lift = [](const uint16_t* v) { Poly p; for (std::size_t t = 0; t < D; t++) p[t] = mul_q(v[t], Q2); return p; };
+            std::vector<uint16_t> psi(nd);
+            if (k == 0) { // T v' = A s' over Z_p^{nd}, batched by one gamma
+                for (auto& c : psi) c = up();
+                const auto tau = fold(psi, 1, ring.coeffs, nd); // N = D columns
+                r.stau = to_ntt(sigma(lift(tau.data())));
             } else {
-                const auto g1 = vec(L);
-                for (std::size_t i = 0; i < L; i++) r.pi1[DT * i] = g1[i];
+                std::vector<uint16_t> g1(L);
+                for (auto& c : g1) c = up();
+                Poly pi1{};
+                for (std::size_t i = 0; i < L; i++) pi1[DT * i] = mul_q(g1[i], Q2);
+                r.pi1 = to_ntt(pi1);
                 for (std::size_t e = 0; e < nd; e++) {
                     uint64_t acc = 0;
-                    for (std::size_t i = 0; i < L; i++) acc = (acc + uint64_t(g1[i]) * phi0[i * nd + e]) % Q;
-                    psi[e] = uint32_t(acc);
+                    for (std::size_t i = 0; i < L; i++) acc += uint64_t(g1[i]) * phi0[i * nd + e];
+                    psi[e] = uint16_t(acc % bloom::P);
                 }
                 for (std::size_t lv = 0; lv + 1 < k; lv++) {
-                    const auto gl = vec(L);
-                    Poly pi{}, ps{};
-                    for (std::size_t i = 0; i < L; i++) pi[DT * i] = gl[i];
+                    std::vector<uint16_t> gl(L), ps(D);
+                    for (auto& c : gl) c = up();
+                    Poly pi{};
+                    for (std::size_t i = 0; i < L; i++) pi[DT * i] = mul_q(gl[i], Q2);
                     for (std::size_t t = 0; t < D; t++) {
                         uint64_t acc = 0;
-                        for (std::size_t i = 0; i < L; i++) acc = (acc + uint64_t(gl[i]) * phis[lv][i * D + t]) % Q;
-                        ps[t] = uint32_t(acc);
+                        for (std::size_t i = 0; i < L; i++) acc += uint64_t(gl[i]) * phis[lv][i * D + t];
+                        ps[t] = uint16_t(acc % bloom::P);
                     }
-                    r.pis.push_back(pi);
-                    r.spsis.push_back(sigma(ps));
+                    r.pis.push_back(to_ntt(pi));
+                    r.spsis.push_back(to_ntt(sigma(lift(ps.data()))));
                 }
-                const auto gk = vec(D);
-                r.stau = sigma(poly_of(fold32(gk, 1, Tk).data()));
-                r.sgk = sigma(poly_of(gk.data()));
+                std::vector<uint16_t> gk(D);
+                for (auto& c : gk) c = up();
+                r.stau = to_ntt(sigma(lift(fold(gk, 1, Tk, D).data())));
+                r.sgk = to_ntt(sigma(lift(gk.data())));
             }
-            for (std::size_t i = 0; i < P.n; i++) r.spsi.push_back(sigma(poly_of(&psi[i * D])));
+            for (std::size_t i = 0; i < P.n; i++) r.spsi.push_back(to_ntt(sigma(lift(&psi[i * D]))));
         }
     }
-
     void draw_mu(Transcript& tr) {
         Shake128 x = tr.challenge(4);
-        mu = uniform_polys(x, P.nB + NG, Q);
+        mu = to_ntt(uniform_polys(x, P.nB + NG, Q));
     }
 
     // Per garbage polynomial j: H_j = Tr(G_2j) + X^{d/2} Tr(G_2j+1), split into its Q2 and L1 parts.
     void hparts(const PolyVec& x1, const PolyVec& xm, const Poly& c, PolyVec& HQ2, PolyVec& HL1) const {
         const std::size_t k = P.k, m = P.m, m1 = P.m1;
         const Poly& b = xm[rows.sign()];
-        const Poly co = poly_mul(c, ones), bo = poly_mul(b, ones);
-        const Poly half = poly_scale(poly_sub(co, bo), INV2);               // (c - b) 1 / 2
+        const Poly co = mul_ones(c), bo = mul_ones(b);
+        const Poly half = poly_scale(poly_sub(co, bo), INV2);                    // (c - b) 1 / 2
         const Poly halfm = poly_scale(poly_sub(Poly{}, poly_add(co, bo)), INV2); // (-c - b) 1 / 2
         // Binary: sum_i <x_i, x_i - 1> + ((b0)^2 - 1)/4 with x_i = s'_i + (1 - b) 1 / 2   (homogenised in c)
-        Poly pbin = poly_scale(poly_sub(poly_mul(sigma(b), b), poly_mul(c, c)), INV4);
+        NttPoly acc{};
         for (std::size_t i = 0; i < m1; i++)
-            add_to(pbin, poly_mul(sigma(poly_add(x1[i], half)), poly_add(x1[i], halfm)));
-        PolyVec psel(k + 1);
-        for (std::size_t i = 0; i <= k; i++) psel[i] = poly_sub(poly_mul(sones, x1[m + i]), b);
-        const PolyVec As = matvec(pp.Ah, P.n, m, x1.data());
-        PolyVec uw(k); // u'_i sigma(w'_i)
-        for (std::size_t i = 0; i < k; i++) uw[i] = poly_mul(x1[m + i], sigma(xm[rows.w(i)]));
+            ntt_mul_acc(acc, to_ntt(sigma(poly_add(x1[i], half))), to_ntt(poly_add(x1[i], halfm)));
+        const Poly pbin = poly_add(from_ntt(acc), poly_scale(poly_sub(poly_mul(sigma(b), b), poly_mul(c, c)), INV4));
+        PolyVec psel(k + 1); // sigma(1) u' - b = sigma(1 sigma(u')) - b
+        for (std::size_t i = 0; i <= k; i++) psel[i] = poly_sub(sigma(mul_ones(sigma(x1[m + i]))), b);
+        const std::vector<NttPoly> X1 = to_ntt(x1), XM = to_ntt(xm), As = to_ntt(matvec(pp.Ah, P.n, m, x1.data()));
+        std::vector<NttPoly> UW(k); // u'_i sigma(w'_i), reduced mod q then transformed again
+        for (std::size_t i = 0; i < k; i++) {
+            NttPoly t{};
+            ntt_mul_acc(t, X1[m + i], to_ntt(sigma(xm[rows.w(i)])));
+            UW[i] = to_ntt(from_ntt(t));
+        }
 
         PolyVec G2(LAMBDA), G1(LAMBDA);
         for (std::size_t r = 0; r < LAMBDA; r++) {
             const Row& R_ = rows_[r];
-            Poly q2 = poly_scale(pbin, R_.gb), l1 = poly_mul(R_.sga, b), neg{};
-            for (std::size_t i = 0; i <= k; i++) add_to(l1, poly_scale(psel[i], R_.gc[i]));
-            for (std::size_t i = 0; i < k; i++) add_to(l1, poly_mul(R_.sgd[i], x1[m + i]));
-            for (std::size_t i = 0; i < m1; i++) add_to(neg, poly_mul(R_.srho[i], x1[i]));
-            add_to(neg, poly_scale(b, R_.rhob));
-            for (std::size_t t = 0; t < NY; t++) add_to(neg, poly_mul(R_.sgy[t], xm[rows.y(t)]));
-            l1 = poly_sub(l1, neg);
-            Poly apsi{};
-            for (std::size_t i = 0; i < P.n; i++) add_to(apsi, poly_mul(R_.spsi[i], As[i]));
-            if (k == 0) {
-                l1 = poly_add(l1, poly_sub(poly_mul(R_.stau, x1[m]), apsi));
-            } else {
-                add_to(q2, poly_sub(poly_mul(R_.pi1, uw[0]), poly_mul(b, apsi)));
-                for (std::size_t lv = 0; lv + 1 < k; lv++)
-                    add_to(q2, poly_sub(poly_mul(R_.pis[lv], uw[lv + 1]), poly_mul(b, poly_mul(R_.spsis[lv], xm[rows.w(lv)]))));
-                add_to(l1, poly_sub(poly_mul(R_.stau, x1[m + k]), poly_mul(R_.sgk, xm[rows.w(k - 1)])));
+            NttPoly aq{}, ab{}, al{}, an{}; // quadratic, quadratic-times-b, linear, negated linear
+            ntt_mul_acc(al, R_.sga, XM[rows.sign()]);
+            for (std::size_t i = 0; i < k; i++) ntt_mul_acc(al, R_.sgd[i], X1[m + i]);
+            for (std::size_t i = 0; i < m1; i++) ntt_mul_acc(an, R_.srho[i], X1[i]);
+            for (std::size_t t = 0; t < NY; t++) ntt_mul_acc(an, R_.sgy[t], XM[rows.y(t)]);
+            Poly q2 = poly_scale(pbin, R_.gb);
+            if (k == 0) { // T' v' - A' s'
+                ntt_mul_acc(al, R_.stau, X1[m]);
+                for (std::size_t i = 0; i < P.n; i++) ntt_mul_acc(an, R_.spsi[i], As[i]);
+            } else {      // u'_1 sigma(w'_1) against b <psi, A s'>, then each level, then T_k v' = w'_k
+                ntt_mul_acc(aq, R_.pi1, UW[0]);
+                for (std::size_t i = 0; i < P.n; i++) ntt_mul_acc(ab, R_.spsi[i], As[i]);
+                for (std::size_t lv = 0; lv + 1 < k; lv++) {
+                    ntt_mul_acc(aq, R_.pis[lv], UW[lv + 1]);
+                    ntt_mul_acc(ab, R_.spsis[lv], XM[rows.w(lv)]);
+                }
+                ntt_mul_acc(al, R_.stau, X1[m + k]);
+                ntt_mul_acc(an, R_.sgk, XM[rows.w(k - 1)]);
+                q2 = poly_add(q2, poly_sub(from_ntt(aq), poly_mul(b, from_ntt(ab))));
             }
+            Poly l1 = poly_sub(poly_sub(from_ntt(al), from_ntt(an)), poly_scale(b, R_.rhob));
+            for (std::size_t i = 0; i <= k; i++) add_to(l1, poly_scale(psel[i], R_.gc[i]));
             G2[r] = q2;
             G1[r] = l1;
         }
@@ -394,18 +426,18 @@ struct Ctx {
     Poly F(const PolyVec& x1, const PolyVec& xm, const Poly& c) const {
         PolyVec HQ2, HL1;
         hparts(x1, xm, c, HQ2, HL1);
-        // Tag (S4) as a Type-1 relation: q2 (B s' - u b) = 0 over R_q.
+        const Poly& b = xm[rows.sign()];
         const PolyVec Bs = matvec(pp.Bh, P.nB, P.m, x1.data());
-        Poly q2{}, k0{}, l1{};
-        for (std::size_t r = 0; r < P.nB; r++)
-            add_to(l1, poly_mul(mu[r], poly_scale(poly_sub(Bs[r], poly_mul(uq[r], xm[rows.sign()])), Q2)));
+        NttPoly fq{}, fl{}, fk{};
+        for (std::size_t r = 0; r < P.nB; r++) // tag (S4) as a Type-1 relation: q2 (B s' - u b) = 0 over R_q
+            ntt_mul_acc(fl, mu[r], to_ntt(poly_scale(poly_sub(Bs[r], poly_mul(uq[r], b)), Q2)));
         for (std::size_t j = 0; j < NG; j++) {
-            const Poly& mj = mu[P.nB + j];
-            add_to(q2, poly_mul(mj, HQ2[j]));
-            add_to(l1, poly_mul(mj, poly_add(xm[rows.g(j)], HL1[j])));
-            add_to(k0, poly_mul(mj, poly_sub(hk0(j), h[j])));
+            const NttPoly& mj = mu[P.nB + j];
+            ntt_mul_acc(fq, mj, to_ntt(HQ2[j]));
+            ntt_mul_acc(fl, mj, to_ntt(poly_add(xm[rows.g(j)], HL1[j])));
+            ntt_mul_acc(fk, mj, to_ntt(poly_sub(hk0(j), h[j])));
         }
-        return poly_add(q2, poly_mul(c, poly_add(l1, poly_mul(c, k0))));
+        return poly_add(from_ntt(fq), poly_mul(c, poly_add(from_ntt(fl), poly_mul(c, from_ntt(fk)))));
     }
 };
 
@@ -574,17 +606,17 @@ Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std
         C.phis.clear();
         if (k > 0) {
             C.draw_phi0(tr);
-            std::vector<uint32_t> T = fold(C.phi0, L, ring); // D x N/d~
+            std::vector<uint16_t> T = fold_step(C.phi0, ring.coeffs, ring.nd); // columns of T_1, length D
             for (std::size_t j = 0; j < k; j++) {
-                const std::size_t M = N >> (3 * (j + 1));
+                const std::size_t M = N >> (3 * (j + 1)); // columns of T_{j+1}
                 Poly w;
-                for (std::size_t t = 0; t < D; t++) w[t] = T[t * M + index % M];
+                for (std::size_t t = 0; t < D; t++) w[t] = T[(index % M) * D + t];
                 xm[rw.w(j)] = poly_scale(w, b);
                 tw.push_back(poly_add(Bs2[rw.w(j)], xm[rw.w(j)]));
                 tr.absorb(uint8_t(20 + j), PolyVec{tw.back()});
                 if (j + 1 < k) {
                     C.phis.push_back(C.draw_phis(tr, j + 1));
-                    T = fold32(C.phis.back(), L, T);
+                    T = fold_step(C.phis.back(), T, D);
                 }
             }
             C.Tk = std::move(T);
@@ -697,12 +729,12 @@ bool verify(const PublicParams& pp, const Ring& ring, const Seed& digest, const 
     }
     if (k > 0) {
         C.draw_phi0(tr);
-        std::vector<uint32_t> T = fold(C.phi0, L, ring);
+        std::vector<uint16_t> T = fold_step(C.phi0, ring.coeffs, ring.nd);
         for (std::size_t j = 0; j < k; j++) {
             tr.absorb(uint8_t(20 + j), PolyVec{tw[j]});
             if (j + 1 < k) {
                 C.phis.push_back(C.draw_phis(tr, j + 1));
-                T = fold32(C.phis.back(), L, T);
+                T = fold_step(C.phis.back(), T, D);
             }
         }
         C.Tk = std::move(T);
