@@ -1,0 +1,61 @@
+// Linkable ring signature from BLOOM (BLOOM.pdf, "Linkable Ring Signatures from BLOOM Using the Falafl Model").
+// Proof system: LNP22 (ePrint 2022/284) Fig. 10-style base case with bimodal rejection sampling and a committed
+// sign (BLOOM 2022/1307 Sec. 3.2), BLOOM Figs. 8-9 recursion for rings of N = 64 * 8^k keys.
+#pragma once
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include "bloom/arith.h"
+
+namespace bloom {
+
+using PolyVec = std::vector<Poly>;
+using Seed = std::array<uint8_t, 32>;
+
+struct Params {
+    int set = 1;          // key parameter set 0, I (1) or II (2), BLOOM.pdf Table 1
+    unsigned k = 0;       // recursion depth: ring size N = 64 * 8^k
+    bool sec128 = false;  // proof-system level: false = BLOOM's 2^106 convention, true = 2^128 core-SVP
+    std::size_t n, nB, m; // key matrix A is n x m, tag matrix B is nB x m, over R_p
+    std::size_t ncm;      // Ajtai rows of the ABDLOP commitment
+    std::size_t m1, m2;   // committed short vector length (m + k + 1) and randomness length
+    double s1, s2, s3;    // Gaussian widths for z1, z2 and the range-proof mask z3
+    std::size_t N() const { return std::size_t(64) << (3 * k); }
+};
+Params make_params(int set, unsigned k, bool sec128 = false);
+
+struct PublicParams {
+    Params prm;
+    Seed seed;
+    PolyVec A, B;   // key and tag matrices over R_p (coefficients < p), row-major
+    PolyVec A1, A2; // ABDLOP: ncm x m1, ncm x m2
+    PolyVec Bm;     // BDLOP rows x m2: [sign] [w_1..w_k] [range mask x4] [garbage x4] [quadratic garbage]
+};
+PublicParams setup(const Params& prm, const Seed& seed);
+
+struct SecretKey { std::vector<uint8_t> s; }; // m*d bits
+struct KeyPair { SecretKey sk; std::vector<uint16_t> pk; }; // pk = A s mod p, n*d coefficients
+KeyPair keygen(const PublicParams& pp, const Seed& rnd);
+
+// Collision-resistant digest of the ring, bound into every challenge. Callers that keep the
+// ring as a long-lived set (like Firo's anonymity sets) compute this once per set.
+Seed ring_digest(const Ring& ring);
+
+struct Signature {
+    std::vector<uint16_t> tag;  // u = B s mod p, nB*d coefficients; the key image
+    std::vector<uint8_t> proof; // serialized proof
+    std::size_t size() const { return tag.size() * 2 + proof.size(); }
+};
+
+struct SignStats { unsigned attempts = 0; }; // rejection-sampling restarts, for benchmarks
+
+// index: position of the signer's key in the ring; rnd: prover randomness.
+Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std::size_t index, const SecretKey& sk,
+               const std::vector<uint8_t>& msg, const Seed& rnd, SignStats* stats = nullptr);
+bool verify(const PublicParams& pp, const Ring& ring, const Seed& digest, const std::vector<uint8_t>& msg,
+            const Signature& sig);
+inline bool link(const Signature& a, const Signature& b) { return a.tag == b.tag; }
+
+} // namespace bloom

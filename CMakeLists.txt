@@ -7,7 +7,9 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release) # Firo's release builds: -O2-class, no -march
 endif()
 
-add_library(bloom_lrs src/arith.cpp src/shake.cpp)
+add_library(bloom_lrs src/arith.cpp src/shake.cpp src/lrs.cpp)
+# The challenge-norm test in lrs.cpp uses doubles; keep results identical across compilers and CPUs.
+set_source_files_properties(src/lrs.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 target_include_directories(bloom_lrs PUBLIC include)
 target_compile_options(bloom_lrs PRIVATE -Wall -Wextra)
 
@@ -15,6 +17,9 @@ enable_testing()
 add_executable(test_arith tests/test_arith.cpp)
 target_link_libraries(test_arith bloom_lrs)
 add_test(NAME arith COMMAND test_arith)
+add_executable(test_lrs tests/test_lrs.cpp)
+target_link_libraries(test_lrs bloom_lrs)
+add_test(NAME lrs COMMAND test_lrs)
 
 add_executable(bench_kernels bench/bench_kernels.cpp)
 target_link_libraries(bench_kernels bloom_lrs)

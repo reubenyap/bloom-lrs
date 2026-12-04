@@ -1,0 +1,728 @@
+// BLOOM linkable ring signature: prover and verifier. See include/bloom/lrs.h and README.md for the
+// protocol layout and where it differs from the papers.
+#include "bloom/lrs.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <numbers>
+#include <stdexcept>
+#include <string_view>
+
+#include "bloom/shake.h"
+
+namespace bloom {
+namespace {
+
+constexpr std::size_t DT = 8;            // d~, selector length for levels 1..k
+constexpr std::size_t L = 8;             // challenges per recursion level, L * DT = D
+constexpr std::size_t LAMBDA = 8;        // Type-2 batching rows (soundness q1^-8 ~ 2^-128)
+constexpr std::size_t NG = LAMBDA / 2;   // garbage polynomials after the trace trick (LNP22 Sec. 4.4)
+constexpr std::size_t RP = 256;          // range-proof projection dimension
+constexpr std::size_t NY = RP / D;       // polynomials holding the range-proof mask
+constexpr int KAPPA = 8;
+constexpr double ETA = 140, GAMMA1 = 1.2, GAMMA2 = 1.2, GAMMA3 = 1.0, TBOUND = 1.64;
+constexpr uint32_t INV4 = uint32_t(uint64_t(INV2) * INV2 % Q);
+
+// BDLOP row layout (rows of Bm): message rows first, then the quadratic-garbage commitment t.
+struct Rows {
+    std::size_t k;
+    std::size_t sign() const { return 0; }
+    std::size_t w(std::size_t j) const { return 1 + j; } // j = 0..k-1 holds w'_{j+1}
+    std::size_t y(std::size_t t) const { return 1 + k + t; }
+    std::size_t g(std::size_t j) const { return 1 + k + NY + j; }
+    std::size_t msg() const { return 1 + k + NY + NG; } // number of message rows
+    std::size_t t() const { return msg(); }
+    std::size_t total() const { return msg() + 1; }
+};
+
+// ---------- small helpers ----------
+
+Poly const_poly(uint32_t v) { Poly p{}; p[0] = v; return p; }
+Poly poly_of(const int64_t* v) { Poly p; for (std::size_t i = 0; i < D; i++) p[i] = from_int(v[i]); return p; }
+Poly poly_of(const uint32_t* v) { Poly p; std::memcpy(p.data(), v, sizeof p); return p; }
+void add_to(Poly& a, const Poly& b) { a = poly_add(a, b); }
+Poly tr(const Poly& a) { return poly_scale(poly_add(a, sigma(a)), INV2); } // sigma-trace (LNP22 Lemma 4.7)
+
+PolyVec matvec(const PolyVec& M, std::size_t rows, std::size_t cols, const Poly* x) {
+    PolyVec out(rows, Poly{});
+    for (std::size_t r = 0; r < rows; r++)
+        for (std::size_t j = 0; j < cols; j++) add_to(out[r], poly_mul(M[r * cols + j], x[j]));
+    return out;
+}
+
+Shake128 xof(const Seed& seed, std::string_view label, uint32_t extra = 0) {
+    std::vector<uint8_t> in(seed.begin(), seed.end());
+    in.insert(in.end(), label.begin(), label.end());
+    for (int i = 0; i < 4; i++) in.push_back(uint8_t(extra >> (8 * i)));
+    return Shake128(in);
+}
+
+PolyVec uniform_polys(Shake128& x, std::size_t count, uint32_t mod) {
+    PolyVec v(count);
+    for (auto& p : v) for (auto& c : p) c = x.uniform_mod(mod);
+    return v;
+}
+
+double u01(Shake128& x) { // uniform in (0, 1)
+    uint8_t b[8];
+    x.squeeze(b);
+    uint64_t v;
+    std::memcpy(&v, b, 8);
+    return (double(v >> 11) + 0.5) * 0x1p-53;
+}
+
+// ponytail: rounded continuous Gaussian via Box-Muller, not constant time. Statistically close to D_s for
+// s >= 100 (all widths here are > 500); swap in a constant-time discrete sampler before production use.
+int64_t gauss(Shake128& x, double s) {
+    const double r = std::sqrt(-2 * std::log(u01(x))), th = 2 * std::numbers::pi * u01(x);
+    return std::llround(s * r * std::cos(th));
+}
+
+// Bimodal rejection (BLOOM Fig. 3 Rej2 / LNP22 Rej0): accept z = y + v with prob 1/(M exp(-|v|^2/2s^2) cosh(<z,v>/s^2)).
+bool rej_bimodal(Shake128& x, const std::vector<int64_t>& z, const std::vector<int64_t>& v, double s, double gamma) {
+    double vv = 0, zv = 0;
+    for (std::size_t i = 0; i < z.size(); i++) { vv += double(v[i]) * v[i]; zv += double(z[i]) * v[i]; }
+    const double M = std::exp(1 / (2 * gamma * gamma));
+    const double p = 1 / (M * std::exp(-vv / (2 * s * s)) * std::cosh(zv / (s * s)));
+    return u01(x) <= p;
+}
+
+double norm2(const std::vector<int64_t>& v) { double s = 0; for (auto x : v) s += double(x) * x; return s; }
+
+std::vector<int64_t> centered_vec(const PolyVec& v) {
+    std::vector<int64_t> out;
+    out.reserve(v.size() * D);
+    for (auto& p : v) for (auto c : p) out.push_back(centered(c));
+    return out;
+}
+
+PolyVec polys_of(const std::vector<int64_t>& v) {
+    PolyVec out(v.size() / D);
+    for (std::size_t i = 0; i < out.size(); i++) out[i] = poly_of(&v[i * D]);
+    return out;
+}
+
+void put_polys(std::vector<uint8_t>& out, const PolyVec& v) {
+    for (auto& p : v) for (auto c : p) for (int i = 0; i < 4; i++) out.push_back(uint8_t(c >> (8 * i)));
+}
+
+// ---------- Fiat-Shamir transcript: a hash chain, each item absorbed once ----------
+
+struct Transcript {
+    Seed st{};
+    void absorb(uint8_t label, const std::vector<uint8_t>& data) {
+        std::vector<uint8_t> in(st.begin(), st.end());
+        in.push_back(label);
+        in.insert(in.end(), data.begin(), data.end());
+        Shake128(in).squeeze(st);
+    }
+    void absorb(uint8_t label, const PolyVec& v) { std::vector<uint8_t> b; put_polys(b, v); absorb(label, b); }
+    Shake128 challenge(uint8_t label) const {
+        std::vector<uint8_t> in(st.begin(), st.end());
+        in.push_back(label);
+        in.push_back(0xff);
+        return Shake128(in);
+    }
+};
+
+// Challenge c in C (BLOOM eq. 15): coefficients in [-kappa, kappa], sigma(c) = c, (||c^64||_1)^(1/64) <= eta.
+// ponytail: the norm test is in double precision, deterministic given IEEE-754 without FMA contraction
+// (-ffp-contract=off is set for this file); an exact integer test is only needed if a boundary case ever shows up.
+Poly sample_challenge(const Seed& cseed) {
+    Shake128 x(cseed);
+    for (;;) {
+        int64_t c[D] = {};
+        for (std::size_t i = 0; i < D / 2; i++) c[i] = int64_t(x.uniform_mod(2 * KAPPA + 1)) - KAPPA;
+        for (std::size_t i = 1; i < D / 2; i++) c[D - i] = -c[i];
+        double v[D], logscale = 0;
+        for (std::size_t i = 0; i < D; i++) v[i] = double(c[i]);
+        for (int sq = 0; sq < 6; sq++) { // v <- v^2 in R, renormalised; c^(2^6) = c^64
+            double w[D] = {};
+            for (std::size_t i = 0; i < D; i++)
+                for (std::size_t j = 0; j < D; j++) {
+                    if (i + j < D) w[i + j] += v[i] * v[j]; else w[i + j - D] -= v[i] * v[j];
+                }
+            double mx = 0;
+            for (double t : w) mx = std::max(mx, std::fabs(t));
+            if (mx == 0) break;
+            for (std::size_t i = 0; i < D; i++) v[i] = w[i] / mx;
+            logscale = 2 * logscale + std::log(mx);
+        }
+        double l1 = 0;
+        for (double t : v) l1 += std::fabs(t);
+        if (l1 > 0 && (logscale + std::log(l1)) / 64 <= std::log(ETA)) return poly_of(c);
+    }
+}
+
+// ---------- bit-level encoding: raw words and Golomb-Rice for Gaussian coefficients ----------
+
+struct BitWriter {
+    std::vector<uint8_t> out;
+    std::size_t nbits = 0;
+    void bit(unsigned b) {
+        if (nbits % 8 == 0) out.push_back(0);
+        out.back() |= uint8_t(b << (nbits % 8));
+        nbits++;
+    }
+    void bits(uint64_t v, int n) { for (int i = 0; i < n; i++) bit((v >> i) & 1); }
+    void rice(int64_t v, int K) {
+        const uint64_t a = uint64_t(v < 0 ? -v : v);
+        for (uint64_t q = a >> K; q; q--) bit(1);
+        bit(0);
+        bits(a, K);
+        if (a) bit(v < 0);
+    }
+    void polys(const PolyVec& v) { for (auto& p : v) for (auto c : p) bits(c, 32); }
+    void rice_vec(const std::vector<int64_t>& v, int K) { for (auto x : v) rice(x, K); }
+};
+
+struct BitReader {
+    const std::vector<uint8_t>& in;
+    std::size_t pos = 0;
+    bool ok = true;
+    unsigned bit() {
+        if (pos >= in.size() * 8) { ok = false; return 0; }
+        unsigned b = (in[pos / 8] >> (pos % 8)) & 1;
+        pos++;
+        return b;
+    }
+    uint64_t bits(int n) { uint64_t v = 0; for (int i = 0; i < n; i++) v |= uint64_t(bit()) << i; return v; }
+    int64_t rice(int K) {
+        uint64_t q = 0;
+        while (ok && bit()) if (++q > 48) { ok = false; return 0; }
+        int64_t a = int64_t((q << K) | bits(K));
+        return a && bit() ? -a : a;
+    }
+    PolyVec polys(std::size_t n) {
+        PolyVec v(n);
+        for (auto& p : v) for (auto& c : p) { c = uint32_t(bits(32)); if (c >= Q) ok = false; }
+        return v;
+    }
+    std::vector<int64_t> rice_vec(std::size_t n, int K) { std::vector<int64_t> v(n); for (auto& x : v) x = rice(K); return v; }
+};
+
+int rice_k(double s) { return int(std::floor(std::log2(s))); }
+
+// ---------- the proved statement (S1)-(S5) after batching ----------
+
+// One Type-2 batching row r: G_r(x, c) = Q2 + c*L1 + c^2*K0, homogeneous of degree 2 in (x, c).
+struct Row {
+    Poly sga;                 // sigma(gamma) on coefficients 1..d-1 of the sign b       (S1 integrality)
+    uint32_t gb;              // weight of <x, x - 1> = 0                                (S1)-(S3) binary
+    std::vector<uint32_t> gc; // selector sums, k+1                                      (S3)
+    PolyVec sgd;              // zero padding of u'_1..u'_k                              (S3)
+    PolyVec srho;             // sigma(R^T gamma), m1 polys                              range proof
+    uint32_t rhob;            // R^T gamma on the sign's constant coefficient
+    PolyVec sgy;              // sigma(gamma) on the range mask, NY polys
+    uint32_t k0;              // <gamma, z3>
+    Poly pi1;                 // sum_i gamma_i X^{(i-1) d~}, level 1                     (S5)
+    PolyVec spsi;             // sigma(A^T psi) folded through A s': n polys            (S5)
+    PolyVec pis, spsis;       // levels 2..k                                             (S5)
+    Poly stau, sgk;           // last level: sigma(T_k^T gamma), sigma(gamma)            (S5)
+};
+
+struct Ctx {
+    const PublicParams& pp;
+    const Params& P;
+    Rows rows;
+    std::size_t rcols;
+    std::vector<int8_t> R;              // RP x rcols range-proof challenge, entries in {-1, 0, 1}
+    std::vector<uint32_t> phi0;         // L x nd, already multiplied by q2
+    std::vector<std::vector<uint32_t>> phis; // levels 2..k: L x D each
+    std::vector<uint32_t> Tk;           // D x D after the last fold (k >= 1)
+    std::vector<Row> rows_;
+    PolyVec mu, h, uq;                  // Type-1 batching, garbage openings, tag lifted to R_q
+    Poly ones, sones;
+
+    Ctx(const PublicParams& pp_) : pp(pp_), P(pp_.prm), rows{pp_.prm.k}, rcols(pp_.prm.m1 * D + 1) {
+        for (auto& c : ones) c = 1;
+        sones = sigma(ones);
+    }
+
+    void draw_R(Transcript& tr) {
+        Shake128 x = tr.challenge(1);
+        R.resize(RP * rcols);
+        std::vector<uint8_t> buf((R.size() + 3) / 4);
+        x.squeeze(buf);
+        for (std::size_t i = 0; i < R.size(); i++) { // Bin_1: b1 - b2 for two fair bits
+            unsigned two = buf[i / 4] >> (2 * (i % 4));
+            R[i] = int8_t(int(two & 1) - int((two >> 1) & 1));
+        }
+    }
+
+    void draw_phi0(Transcript& tr) {
+        Shake128 x = tr.challenge(2);
+        phi0.resize(L * P.n * D);
+        for (auto& v : phi0) v = mul_q(x.uniform_mod(Q), Q2); // q2 * phi lifts "= mod p" to "= mod q"
+    }
+
+    std::vector<uint32_t> draw_phis(Transcript& tr, std::size_t level) {
+        Shake128 x = tr.challenge(uint8_t(10 + level));
+        std::vector<uint32_t> v(L * D);
+        for (auto& c : v) c = x.uniform_mod(Q);
+        return v;
+    }
+
+    void draw_gamma(Transcript& tr, const Ring& ring, const std::vector<int64_t>& z3) {
+        Shake128 x = tr.challenge(3);
+        const std::size_t k = P.k, m1 = P.m1, nd = P.n * D;
+        auto u = [&] { return x.uniform_mod(Q); };
+        auto vec = [&](std::size_t n) { std::vector<uint32_t> v(n); for (auto& c : v) c = u(); return v; };
+        rows_.assign(LAMBDA, Row{});
+        for (auto& r : rows_) {
+            r.gb = u();
+            r.gc = vec(k + 1);
+            Poly ga{};
+            for (std::size_t i = 1; i < D; i++) ga[i] = u();
+            r.sga = sigma(ga);
+            for (std::size_t i = 0; i < k; i++) {
+                Poly gd{};
+                for (std::size_t j = DT; j < D; j++) gd[j] = u();
+                r.sgd.push_back(sigma(gd));
+            }
+            const auto gf = vec(RP);
+            std::vector<int64_t> rho(rcols, 0);
+            for (std::size_t j = 0; j < RP; j++) {
+                const int8_t* row = &R[j * rcols];
+                const int64_t g = gf[j];
+                for (std::size_t c = 0; c < rcols; c++) rho[c] += row[c] * g;
+            }
+            for (std::size_t i = 0; i < m1; i++) r.srho.push_back(sigma(poly_of(&rho[i * D])));
+            r.rhob = from_int(rho[m1 * D]);
+            for (std::size_t t = 0; t < NY; t++) r.sgy.push_back(sigma(poly_of(&gf[t * D])));
+            uint64_t k0 = 0;
+            for (std::size_t j = 0; j < RP; j++) k0 = (k0 + uint64_t(gf[j]) * from_int(z3[j])) % Q;
+            r.k0 = uint32_t(k0);
+
+            std::vector<uint32_t> psi(nd);
+            if (k == 0) { // T' v' = A' s' over Z_q^{nd}, batched by one gamma in Z_q^{nd}
+                for (auto& c : psi) c = mul_q(u(), Q2);
+                auto tau = fold(psi, 1, ring); // N = D columns
+                r.stau = sigma(poly_of(tau.data()));
+            } else {
+                const auto g1 = vec(L);
+                for (std::size_t i = 0; i < L; i++) r.pi1[DT * i] = g1[i];
+                for (std::size_t e = 0; e < nd; e++) {
+                    uint64_t acc = 0;
+                    for (std::size_t i = 0; i < L; i++) acc = (acc + uint64_t(g1[i]) * phi0[i * nd + e]) % Q;
+                    psi[e] = uint32_t(acc);
+                }
+                for (std::size_t lv = 0; lv + 1 < k; lv++) {
+                    const auto gl = vec(L);
+                    Poly pi{}, ps{};
+                    for (std::size_t i = 0; i < L; i++) pi[DT * i] = gl[i];
+                    for (std::size_t t = 0; t < D; t++) {
+                        uint64_t acc = 0;
+                        for (std::size_t i = 0; i < L; i++) acc = (acc + uint64_t(gl[i]) * phis[lv][i * D + t]) % Q;
+                        ps[t] = uint32_t(acc);
+                    }
+                    r.pis.push_back(pi);
+                    r.spsis.push_back(sigma(ps));
+                }
+                const auto gk = vec(D);
+                r.stau = sigma(poly_of(fold32(gk, 1, Tk).data()));
+                r.sgk = sigma(poly_of(gk.data()));
+            }
+            for (std::size_t i = 0; i < P.n; i++) r.spsi.push_back(sigma(poly_of(&psi[i * D])));
+        }
+    }
+
+    void draw_mu(Transcript& tr) {
+        Shake128 x = tr.challenge(4);
+        mu = uniform_polys(x, P.nB + NG, Q);
+    }
+
+    // Per garbage polynomial j: H_j = Tr(G_2j) + X^{d/2} Tr(G_2j+1), split into its Q2 and L1 parts.
+    void hparts(const PolyVec& x1, const PolyVec& xm, const Poly& c, PolyVec& HQ2, PolyVec& HL1) const {
+        const std::size_t k = P.k, m = P.m, m1 = P.m1;
+        const Poly& b = xm[rows.sign()];
+        const Poly co = poly_mul(c, ones), bo = poly_mul(b, ones);
+        const Poly half = poly_scale(poly_sub(co, bo), INV2);               // (c - b) 1 / 2
+        const Poly halfm = poly_scale(poly_sub(Poly{}, poly_add(co, bo)), INV2); // (-c - b) 1 / 2
+        // Binary: sum_i <x_i, x_i - 1> + ((b0)^2 - 1)/4 with x_i = s'_i + (1 - b) 1 / 2   (homogenised in c)
+        Poly pbin = poly_scale(poly_sub(poly_mul(sigma(b), b), poly_mul(c, c)), INV4);
+        for (std::size_t i = 0; i < m1; i++)
+            add_to(pbin, poly_mul(sigma(poly_add(x1[i], half)), poly_add(x1[i], halfm)));
+        PolyVec psel(k + 1);
+        for (std::size_t i = 0; i <= k; i++) psel[i] = poly_sub(poly_mul(sones, x1[m + i]), b);
+        const PolyVec As = matvec(pp.A, P.n, m, x1.data());
+        PolyVec uw(k); // u'_i sigma(w'_i)
+        for (std::size_t i = 0; i < k; i++) uw[i] = poly_mul(x1[m + i], sigma(xm[rows.w(i)]));
+
+        PolyVec G2(LAMBDA), G1(LAMBDA);
+        for (std::size_t r = 0; r < LAMBDA; r++) {
+            const Row& R_ = rows_[r];
+            Poly q2 = poly_scale(pbin, R_.gb), l1 = poly_mul(R_.sga, b), neg{};
+            for (std::size_t i = 0; i <= k; i++) add_to(l1, poly_scale(psel[i], R_.gc[i]));
+            for (std::size_t i = 0; i < k; i++) add_to(l1, poly_mul(R_.sgd[i], x1[m + i]));
+            for (std::size_t i = 0; i < m1; i++) add_to(neg, poly_mul(R_.srho[i], x1[i]));
+            add_to(neg, poly_scale(b, R_.rhob));
+            for (std::size_t t = 0; t < NY; t++) add_to(neg, poly_mul(R_.sgy[t], xm[rows.y(t)]));
+            l1 = poly_sub(l1, neg);
+            Poly apsi{};
+            for (std::size_t i = 0; i < P.n; i++) add_to(apsi, poly_mul(R_.spsi[i], As[i]));
+            if (k == 0) {
+                l1 = poly_add(l1, poly_sub(poly_mul(R_.stau, x1[m]), apsi));
+            } else {
+                add_to(q2, poly_sub(poly_mul(R_.pi1, uw[0]), poly_mul(b, apsi)));
+                for (std::size_t lv = 0; lv + 1 < k; lv++)
+                    add_to(q2, poly_sub(poly_mul(R_.pis[lv], uw[lv + 1]), poly_mul(b, poly_mul(R_.spsis[lv], xm[rows.w(lv)]))));
+                add_to(l1, poly_sub(poly_mul(R_.stau, x1[m + k]), poly_mul(R_.sgk, xm[rows.w(k - 1)])));
+            }
+            G2[r] = q2;
+            G1[r] = l1;
+        }
+        HQ2.assign(NG, Poly{});
+        HL1.assign(NG, Poly{});
+        for (std::size_t j = 0; j < NG; j++) {
+            HQ2[j] = poly_add(tr(G2[2 * j]), mul_xk(tr(G2[2 * j + 1]), D / 2));
+            HL1[j] = poly_add(tr(G1[2 * j]), mul_xk(tr(G1[2 * j + 1]), D / 2));
+        }
+    }
+
+    Poly hk0(std::size_t j) const {
+        return poly_add(const_poly(rows_[2 * j].k0), mul_xk(const_poly(rows_[2 * j + 1].k0), D / 2));
+    }
+
+    // f = sum_j mu_j (c g_j + H_j - c^2 h_j) + c * tag, homogenised: F(c s + y, c) = c^2 f(s) + c g1 + g0.
+    Poly F(const PolyVec& x1, const PolyVec& xm, const Poly& c) const {
+        PolyVec HQ2, HL1;
+        hparts(x1, xm, c, HQ2, HL1);
+        // Tag (S4) as a Type-1 relation: q2 (B s' - u b) = 0 over R_q.
+        const PolyVec Bs = matvec(pp.B, P.nB, P.m, x1.data());
+        Poly q2{}, k0{}, l1{};
+        for (std::size_t r = 0; r < P.nB; r++)
+            add_to(l1, poly_mul(mu[r], poly_scale(poly_sub(Bs[r], poly_mul(uq[r], xm[rows.sign()])), Q2)));
+        for (std::size_t j = 0; j < NG; j++) {
+            const Poly& mj = mu[P.nB + j];
+            add_to(q2, poly_mul(mj, HQ2[j]));
+            add_to(l1, poly_mul(mj, poly_add(xm[rows.g(j)], HL1[j])));
+            add_to(k0, poly_mul(mj, poly_sub(hk0(j), h[j])));
+        }
+        return poly_add(q2, poly_mul(c, poly_add(l1, poly_mul(c, k0))));
+    }
+};
+
+Transcript statement(const PublicParams& pp, const Seed& digest, const std::vector<uint16_t>& tag,
+                     const std::vector<uint8_t>& msg) {
+    const Params& P = pp.prm;
+    std::vector<uint8_t> in = {'B', 'L', 'O', 'O', 'M', '-', 'L', 'R', 'S', 0, uint8_t(P.set), uint8_t(P.k), P.sec128};
+    in.insert(in.end(), pp.seed.begin(), pp.seed.end());
+    in.insert(in.end(), digest.begin(), digest.end());
+    for (auto c : tag) { in.push_back(uint8_t(c)); in.push_back(uint8_t(c >> 8)); }
+    for (int i = 0; i < 8; i++) in.push_back(uint8_t(uint64_t(msg.size()) >> (8 * i)));
+    in.insert(in.end(), msg.begin(), msg.end());
+    Transcript tr;
+    tr.absorb(0, in);
+    return tr;
+}
+
+PolyVec lift_tag(const std::vector<uint16_t>& tag) {
+    PolyVec u(tag.size() / D);
+    for (std::size_t i = 0; i < tag.size(); i++) u[i / D][i % D] = tag[i];
+    return u;
+}
+
+} // namespace
+
+Params make_params(int set, unsigned k, bool sec128) {
+    Params p;
+    p.set = set;
+    p.k = k;
+    p.sec128 = sec128;
+    switch (set) {
+    case 0: p.n = 1; p.nB = 1; p.m = 12; break;
+    case 1: p.n = 2; p.nB = 2; p.m = 16; break;
+    case 2: p.n = 2; p.nB = 2; p.m = 18; break;
+    default: throw std::invalid_argument("parameter set must be 0, 1 or 2");
+    }
+    const std::size_t ell = k + 1; // BDLOP rows counted by BLOOM.pdf Sec. 6: sign + one per level
+    p.ncm = sec128 ? 21 : 18;
+    p.m1 = p.m + k + 1;
+    p.m2 = (sec128 ? 60 : 53) + ell;
+    const double alpha = std::sqrt(double(p.m * D + k + 1));
+    p.s1 = GAMMA1 * ETA * alpha;
+    p.s2 = GAMMA2 * 1.0 * ETA * std::sqrt(double(p.m2 * D));
+    p.s3 = GAMMA3 * std::sqrt(337.0) * std::sqrt(double(p.m * D + k + 2)); // range proof also covers the sign
+    return p;
+}
+
+PublicParams setup(const Params& prm, const Seed& seed) {
+    PublicParams pp{prm, seed, {}, {}, {}, {}, {}};
+    const uint32_t id = uint32_t(prm.set);
+    const uint32_t pid = id | prm.k << 8 | uint32_t(prm.sec128) << 16;
+    auto xa = xof(seed, "A", id), xb = xof(seed, "B", id);
+    pp.A = uniform_polys(xa, prm.n * prm.m, P);
+    pp.B = uniform_polys(xb, prm.nB * prm.m, P);
+    auto x1 = xof(seed, "A1", pid), x2 = xof(seed, "A2", pid), x3 = xof(seed, "Bm", pid);
+    pp.A1 = uniform_polys(x1, prm.ncm * prm.m1, Q);
+    pp.A2 = uniform_polys(x2, prm.ncm * prm.m2, Q);
+    pp.Bm = uniform_polys(x3, Rows{prm.k}.total() * prm.m2, Q);
+    return pp;
+}
+
+static PolyVec secret_polys(const SecretKey& sk) {
+    PolyVec s(sk.s.size() / D);
+    for (std::size_t i = 0; i < sk.s.size(); i++) s[i / D][i % D] = sk.s[i];
+    return s;
+}
+
+static std::vector<uint16_t> mod_p(const PolyVec& v) { // exact: inputs are integers of magnitude < q/2
+    std::vector<uint16_t> out;
+    for (auto& p : v) for (auto c : p) { int64_t x = centered(c) % P; out.push_back(uint16_t(x < 0 ? x + P : x)); }
+    return out;
+}
+
+KeyPair keygen(const PublicParams& pp, const Seed& rnd) {
+    Shake128 x = xof(rnd, "keygen");
+    KeyPair kp;
+    kp.sk.s.resize(pp.prm.m * D);
+    do {
+        for (auto& b : kp.sk.s) b = uint8_t(x.uniform_mod(2));
+    } while (std::all_of(kp.sk.s.begin(), kp.sk.s.end(), [](uint8_t b) { return b == 0; }));
+    kp.pk = mod_p(matvec(pp.A, pp.prm.n, pp.prm.m, secret_polys(kp.sk).data()));
+    return kp;
+}
+
+Seed ring_digest(const Ring& ring) {
+    std::vector<uint8_t> in = {'r', 'i', 'n', 'g'};
+    in.reserve(4 + ring.coeffs.size() * 2);
+    for (auto c : ring.coeffs) { in.push_back(uint8_t(c)); in.push_back(uint8_t(c >> 8)); }
+    Seed d;
+    Shake128(in).squeeze(d);
+    return d;
+}
+
+Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std::size_t index, const SecretKey& sk,
+               const std::vector<uint8_t>& msg, const Seed& rnd, SignStats* stats) {
+    const Params& P = pp.prm;
+    const std::size_t k = P.k, m = P.m, m1 = P.m1, m2 = P.m2, N = P.N();
+    if (ring.nd != P.n * D || ring.size() != N || index >= N) throw std::invalid_argument("ring does not match parameters");
+    const Rows rw{k};
+    Shake128 rng = xof(rnd, "sign");
+
+    const PolyVec s = secret_polys(sk);
+    Signature sig;
+    sig.tag = mod_p(matvec(pp.B, P.nB, m, s.data()));
+    const Transcript base = statement(pp, digest, sig.tag, msg);
+
+    // Selectors: index = x_1 (N/d~) + ... + x_k d + x_{k+1}.
+    std::vector<std::size_t> sel(k + 1);
+    for (std::size_t i = 0; i < k; i++) sel[i] = (index / (N >> (3 * (i + 1)))) % DT;
+    sel[k] = index % D;
+
+    Ctx C(pp);
+    C.uq = lift_tag(sig.tag);
+    const Poly one = const_poly(1);
+    for (unsigned attempt = 1;; attempt++) {
+        if (stats) stats->attempts = attempt;
+        Transcript tr = base;
+        const bool neg = rng.uniform_mod(2);
+        const uint32_t b = neg ? Q - 1 : 1;
+        PolyVec x1(m1, Poly{}), xm(rw.msg(), Poly{});
+        for (std::size_t i = 0; i < m; i++) x1[i] = poly_scale(s[i], b);
+        for (std::size_t i = 0; i <= k; i++) x1[m + i][sel[i]] = b;
+        xm[rw.sign()] = const_poly(b);
+
+        std::vector<int64_t> s2v(m2 * D);
+        for (auto& v : s2v) v = int64_t(rng.uniform_mod(3)) - 1;
+        const PolyVec s2 = polys_of(s2v);
+        PolyVec tA = matvec(pp.A1, P.ncm, m1, x1.data());
+        const PolyVec A2s2 = matvec(pp.A2, P.ncm, m2, s2.data());
+        for (std::size_t i = 0; i < P.ncm; i++) add_to(tA[i], A2s2[i]);
+        const PolyVec Bs2 = matvec(pp.Bm, rw.total(), m2, s2.data());
+
+        // Range proof mask and commitment.
+        std::vector<int64_t> y3(RP);
+        for (auto& v : y3) v = gauss(rng, P.s3);
+        for (std::size_t t = 0; t < NY; t++) xm[rw.y(t)] = poly_of(&y3[t * D]);
+        PolyVec tb_ty = {poly_add(Bs2[rw.sign()], xm[rw.sign()])};
+        for (std::size_t t = 0; t < NY; t++) tb_ty.push_back(poly_add(Bs2[rw.y(t)], xm[rw.y(t)]));
+        tr.absorb(10, tA);
+        tr.absorb(11, tb_ty);
+        C.draw_R(tr);
+        std::vector<int64_t> e = centered_vec(x1);
+        e.push_back(neg ? -1 : 1);
+        std::vector<int64_t> vrp(RP, 0), z3(RP);
+        for (std::size_t j = 0; j < RP; j++) {
+            const int8_t* row = &C.R[j * C.rcols];
+            int64_t acc = 0;
+            for (std::size_t c = 0; c < C.rcols; c++) acc += row[c] * e[c];
+            vrp[j] = acc;
+            z3[j] = y3[j] + acc;
+        }
+        if (!rej_bimodal(rng, z3, vrp, P.s3, GAMMA3)) continue; // before the fold, so restarts here are cheap
+        {
+            BitWriter bw;
+            bw.rice_vec(z3, rice_k(P.s3));
+            tr.absorb(12, bw.out);
+        }
+
+        // Recursion (BLOOM Figs. 8-9): fold the ring, commit b * w_j level by level.
+        PolyVec tw;
+        C.phis.clear();
+        if (k > 0) {
+            C.draw_phi0(tr);
+            std::vector<uint32_t> T = fold(C.phi0, L, ring); // D x N/d~
+            for (std::size_t j = 0; j < k; j++) {
+                const std::size_t M = N >> (3 * (j + 1));
+                Poly w;
+                for (std::size_t t = 0; t < D; t++) w[t] = T[t * M + index % M];
+                xm[rw.w(j)] = poly_scale(w, b);
+                tw.push_back(poly_add(Bs2[rw.w(j)], xm[rw.w(j)]));
+                tr.absorb(uint8_t(20 + j), PolyVec{tw.back()});
+                if (j + 1 < k) {
+                    C.phis.push_back(C.draw_phis(tr, j + 1));
+                    T = fold32(C.phis.back(), L, T);
+                }
+            }
+            C.Tk = std::move(T);
+        }
+
+        // Garbage for the Type-2 batch, then the batching challenges.
+        PolyVec tg;
+        for (std::size_t j = 0; j < NG; j++) {
+            Poly g;
+            for (auto& c : g) c = rng.uniform_mod(Q);
+            g[0] = g[D / 2] = 0;
+            xm[rw.g(j)] = g;
+            tg.push_back(poly_add(Bs2[rw.g(j)], g));
+        }
+        tr.absorb(13, tg);
+        C.draw_gamma(tr, ring, z3);
+        {
+            PolyVec HQ2, HL1;
+            C.hparts(x1, xm, one, HQ2, HL1);
+            C.h.assign(NG, Poly{});
+            for (std::size_t j = 0; j < NG; j++)
+                C.h[j] = poly_add(poly_add(xm[rw.g(j)], HQ2[j]), poly_add(HL1[j], C.hk0(j)));
+        }
+        tr.absorb(14, C.h);
+        C.draw_mu(tr);
+
+        // Quadratic proof (LNP22 Fig. 6 with BLOOM's bimodal rejection on both z1 and z2).
+        std::vector<int64_t> y1v(m1 * D), y2v(m2 * D);
+        for (auto& v : y1v) v = gauss(rng, P.s1);
+        for (auto& v : y2v) v = gauss(rng, P.s2);
+        const PolyVec y1 = polys_of(y1v), y2 = polys_of(y2v);
+        PolyVec w = matvec(pp.A1, P.ncm, m1, y1.data());
+        const PolyVec A2y2 = matvec(pp.A2, P.ncm, m2, y2.data());
+        for (std::size_t i = 0; i < P.ncm; i++) add_to(w[i], A2y2[i]);
+        const PolyVec By2 = matvec(pp.Bm, rw.total(), m2, y2.data());
+        PolyVec ym(rw.msg()), sy1(m1), sym(rw.msg());
+        for (std::size_t i = 0; i < rw.msg(); i++) { ym[i] = poly_sub(Poly{}, By2[i]); sym[i] = poly_add(xm[i], ym[i]); }
+        for (std::size_t i = 0; i < m1; i++) sy1[i] = poly_add(x1[i], y1[i]);
+        const Poly g0 = C.F(y1, ym, Poly{});
+        const Poly g1 = poly_sub(poly_sub(C.F(sy1, sym, one), g0), C.F(x1, xm, one)); // last term is 0 when honest
+        const PolyVec tv = {poly_add(Bs2[rw.t()], g1), poly_add(g0, By2[rw.t()])};
+        tr.absorb(15, w);
+        tr.absorb(16, tv);
+        Seed cseed;
+        tr.challenge(5).squeeze(cseed);
+        const Poly c = sample_challenge(cseed);
+
+        std::vector<int64_t> z1 = y1v, z2 = y2v, cs1(m1 * D), cs2(m2 * D);
+        for (std::size_t i = 0; i < m1; i++) {
+            const Poly p = poly_mul(c, x1[i]);
+            for (std::size_t t = 0; t < D; t++) { cs1[i * D + t] = centered(p[t]); z1[i * D + t] += cs1[i * D + t]; }
+        }
+        for (std::size_t i = 0; i < m2; i++) {
+            const Poly p = poly_mul(c, s2[i]);
+            for (std::size_t t = 0; t < D; t++) { cs2[i * D + t] = centered(p[t]); z2[i * D + t] += cs2[i * D + t]; }
+        }
+        if (!rej_bimodal(rng, z1, cs1, P.s1, GAMMA1) || !rej_bimodal(rng, z2, cs2, P.s2, GAMMA2)) continue;
+
+        BitWriter bw;
+        bw.polys(tA);
+        bw.polys(tb_ty);
+        bw.rice_vec(z3, rice_k(P.s3));
+        bw.polys(tw);
+        bw.polys(tg);
+        for (auto& p : C.h) for (std::size_t t = 0; t < D; t++) if (t != 0 && t != D / 2) bw.bits(p[t], 32);
+        bw.polys(tv);
+        for (auto v : cseed) bw.bits(v, 8);
+        bw.rice_vec(z1, rice_k(P.s1));
+        bw.rice_vec(z2, rice_k(P.s2));
+        sig.proof = std::move(bw.out);
+        return sig;
+    }
+}
+
+bool verify(const PublicParams& pp, const Ring& ring, const Seed& digest, const std::vector<uint8_t>& msg,
+            const Signature& sig) {
+    const Params& P = pp.prm;
+    const std::size_t k = P.k, m1 = P.m1, m2 = P.m2, N = P.N();
+    if (ring.nd != P.n * D || ring.size() != N || sig.tag.size() != P.nB * D) return false;
+    for (auto c : sig.tag) if (c >= bloom::P) return false;
+    const Rows rw{k};
+    Transcript tr = statement(pp, digest, sig.tag, msg);
+    Ctx C(pp);
+    C.uq = lift_tag(sig.tag);
+
+    BitReader br{sig.proof};
+    const PolyVec tA = br.polys(P.ncm), tb_ty = br.polys(1 + NY);
+    const auto z3 = br.rice_vec(RP, rice_k(P.s3));
+    const PolyVec tw = br.polys(k), tg = br.polys(NG);
+    C.h.assign(NG, Poly{});
+    for (auto& p : C.h) for (std::size_t t = 0; t < D; t++) if (t != 0 && t != D / 2) { p[t] = uint32_t(br.bits(32)); if (p[t] >= Q) br.ok = false; }
+    const PolyVec tv = br.polys(2);
+    Seed cseed;
+    for (auto& v : cseed) v = uint8_t(br.bits(8));
+    const auto z1 = br.rice_vec(m1 * D, rice_k(P.s1)), z2 = br.rice_vec(m2 * D, rice_k(P.s2));
+    if (!br.ok || (br.pos + 7) / 8 != sig.proof.size()) return false;
+    while (br.pos % 8) if (br.bit()) return false; // canonical padding
+
+    if (norm2(z1) > P.s1 * P.s1 * 2 * double(m1 * D)) return false;
+    if (norm2(z2) > P.s2 * P.s2 * 2 * double(m2 * D)) return false;
+    if (norm2(z3) > TBOUND * TBOUND * double(RP) * P.s3 * P.s3) return false;
+
+    tr.absorb(10, tA);
+    tr.absorb(11, tb_ty);
+    C.draw_R(tr);
+    {
+        BitWriter bw;
+        bw.rice_vec(z3, rice_k(P.s3));
+        tr.absorb(12, bw.out);
+    }
+    if (k > 0) {
+        C.draw_phi0(tr);
+        std::vector<uint32_t> T = fold(C.phi0, L, ring);
+        for (std::size_t j = 0; j < k; j++) {
+            tr.absorb(uint8_t(20 + j), PolyVec{tw[j]});
+            if (j + 1 < k) {
+                C.phis.push_back(C.draw_phis(tr, j + 1));
+                T = fold32(C.phis.back(), L, T);
+            }
+        }
+        C.Tk = std::move(T);
+    }
+    tr.absorb(13, tg);
+    C.draw_gamma(tr, ring, z3);
+    tr.absorb(14, C.h);
+    C.draw_mu(tr);
+    const Poly c = sample_challenge(cseed);
+
+    // Masked openings of the BDLOP messages: c t_i - b_i z2 = c m_i - b_i y2.
+    const PolyVec Z1 = polys_of(z1), Z2 = polys_of(z2);
+    const PolyVec Bz2 = matvec(pp.Bm, rw.total(), m2, Z2.data());
+    PolyVec zm(rw.msg());
+    auto open = [&](std::size_t row, const Poly& t) { return poly_sub(poly_mul(c, t), Bz2[row]); };
+    zm[rw.sign()] = open(rw.sign(), tb_ty[0]);
+    for (std::size_t t = 0; t < NY; t++) zm[rw.y(t)] = open(rw.y(t), tb_ty[1 + t]);
+    for (std::size_t j = 0; j < k; j++) zm[rw.w(j)] = open(rw.w(j), tw[j]);
+    for (std::size_t j = 0; j < NG; j++) zm[rw.g(j)] = open(rw.g(j), tg[j]);
+    const Poly f = open(rw.t(), tv[0]);
+    if (poly_sub(C.F(Z1, zm, c), f) != tv[1]) return false;
+
+    PolyVec w = matvec(pp.A1, P.ncm, m1, Z1.data());
+    const PolyVec A2z2 = matvec(pp.A2, P.ncm, m2, Z2.data());
+    for (std::size_t i = 0; i < P.ncm; i++) w[i] = poly_sub(poly_add(w[i], A2z2[i]), poly_mul(c, tA[i]));
+    tr.absorb(15, w);
+    tr.absorb(16, tv);
+    Seed check;
+    tr.challenge(5).squeeze(check);
+    return check == cseed;
+}
+
+} // namespace bloom

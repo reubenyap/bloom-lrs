@@ -1,0 +1,68 @@
+// Correctness gates for the LRS: round trip, rejection of tampered inputs, linking.
+// Usage: test_lrs [max_k]  (default 2; k = 2 is a ring of 4,096 keys)
+#include <cstdio>
+#include <cstdlib>
+
+#include "bloom/lrs.h"
+#include "bloom/shake.h"
+
+using namespace bloom;
+
+static int failures = 0;
+#define CHECK(x) do { if (!(x)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #x); failures++; } } while (0)
+
+static Seed seed_of(uint8_t a, uint8_t b = 0) { Seed s{}; s[0] = a; s[1] = b; return s; }
+
+// Ring of N keys: real key pairs at `real` positions, uniform pseudo-random public keys elsewhere
+// (indistinguishable from real ones under kMLWE, and verification never looks at secrets).
+static Ring make_ring(const PublicParams& pp, const std::vector<std::pair<std::size_t, const KeyPair*>>& real) {
+    const std::size_t nd = pp.prm.n * D, N = pp.prm.N();
+    Ring ring{nd, std::vector<uint16_t>(N * nd)};
+    const uint8_t in[] = {'r', 'i', 'n', 'g'};
+    Shake128 x(in);
+    for (auto& c : ring.coeffs) c = uint16_t(x.uniform_mod(P));
+    for (auto& [i, kp] : real) std::copy(kp->pk.begin(), kp->pk.end(), ring.coeffs.begin() + i * nd);
+    return ring;
+}
+
+int main(int argc, char** argv) {
+    const unsigned max_k = argc > 1 ? unsigned(std::atoi(argv[1])) : 2;
+    const std::vector<uint8_t> msg = {'h', 'i'}, msg2 = {'h', 'o'};
+    for (int set : {0, 1, 2}) {
+        for (unsigned k = 0; k <= max_k; k++) {
+            if (set != 1 && k > 1) continue; // other sets only differ in m and n; keep the run short
+            for (bool sec128 : {false, true}) {
+                if (sec128 && k > 0) continue;
+                const PublicParams pp = setup(make_params(set, k, sec128), seed_of(7));
+                const KeyPair alice = keygen(pp, seed_of(1)), bob = keygen(pp, seed_of(2));
+                const std::size_t N = pp.prm.N(), ia = N / 3, ib = N - 1;
+                const Ring ring = make_ring(pp, {{ia, &alice}, {ib, &bob}});
+                const Seed dg = ring_digest(ring);
+
+                SignStats st;
+                const Signature s1 = sign(pp, ring, dg, ia, alice.sk, msg, seed_of(9, 1), &st);
+                const Signature s2 = sign(pp, ring, dg, ia, alice.sk, msg2, seed_of(9, 2));
+                const Signature s3 = sign(pp, ring, dg, ib, bob.sk, msg, seed_of(9, 3));
+                std::printf("set=%d k=%u sec128=%d N=%zu proof=%zu B sig=%zu B attempts=%u\n", set, k, sec128, N,
+                            s1.proof.size(), s1.size(), st.attempts);
+                CHECK(verify(pp, ring, dg, msg, s1));
+                CHECK(verify(pp, ring, dg, msg2, s2));
+                CHECK(verify(pp, ring, dg, msg, s3));
+                CHECK(!verify(pp, ring, dg, msg2, s1)); // wrong message
+                CHECK(link(s1, s2));                   // same key, different messages
+                CHECK(!link(s1, s3));                  // different keys
+                Signature bad = s1;
+                bad.proof[bad.proof.size() / 2] ^= 4;
+                CHECK(!verify(pp, ring, dg, msg, bad));
+                bad = s1;
+                bad.tag[0] = uint16_t((bad.tag[0] + 1) % P); // a forged key image must not verify
+                CHECK(!verify(pp, ring, dg, msg, bad));
+                Ring other = ring;
+                other.coeffs[ia * other.nd] = uint16_t((other.coeffs[ia * other.nd] + 1) % P); // signer's key removed
+                CHECK(!verify(pp, other, ring_digest(other), msg, s1));
+            }
+        }
+    }
+    std::printf(failures ? "%d FAILURES\n" : "all passed\n", failures);
+    return failures != 0;
+}
