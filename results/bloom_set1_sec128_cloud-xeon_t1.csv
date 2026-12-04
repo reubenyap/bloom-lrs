@@ -1,0 +1,25 @@
+name,param,runs,median_us,p90_us,mean_us
+ring_digest,set=1 k=0 N=64 sec128=1 threads=1,1,105.6,105.6,105.6
+lrs_sign,set=1 k=0 N=64 sec128=1 threads=1,10,18029.9,75620.4,22827.9
+lrs_verify,set=1 k=0 N=64 sec128=1 threads=1,10,5970.3,7777.6,5936.5
+size,set=1 k=0 N=64 sec128=1 threads=1,sig_bytes=19428 proof_bytes=19172 tag_bytes=256 pk_bytes=256 mean_attempts=2.60
+ring_digest,set=1 k=1 N=512 sec128=1 threads=1,1,646.6,646.6,646.6
+lrs_sign,set=1 k=1 N=512 sec128=1 threads=1,10,18585.5,42736.9,19590.5
+lrs_verify,set=1 k=1 N=512 sec128=1 threads=1,10,4480.3,11653.9,5223.4
+size,set=1 k=1 N=512 sec128=1 threads=1,sig_bytes=19915 proof_bytes=19659 tag_bytes=256 pk_bytes=256 mean_attempts=3.40
+ring_digest,set=1 k=2 N=4096 sec128=1 threads=1,1,5114.2,5114.2,5114.2
+lrs_sign,set=1 k=2 N=4096 sec128=1 threads=1,10,12333.9,37876.0,15656.4
+lrs_verify,set=1 k=2 N=4096 sec128=1 threads=1,10,5117.0,5236.0,5096.8
+size,set=1 k=2 N=4096 sec128=1 threads=1,sig_bytes=20431 proof_bytes=20175 tag_bytes=256 pk_bytes=256 mean_attempts=2.70
+ring_digest,set=1 k=3 N=32768 sec128=1 threads=1,1,41383.4,41383.4,41383.4
+lrs_sign,set=1 k=3 N=32768 sec128=1 threads=1,10,38657.1,58298.5,33203.5
+lrs_verify,set=1 k=3 N=32768 sec128=1 threads=1,10,8290.6,8913.0,8444.1
+size,set=1 k=3 N=32768 sec128=1 threads=1,sig_bytes=20927 proof_bytes=20671 tag_bytes=256 pk_bytes=256 mean_attempts=4.70
+ring_digest,set=1 k=4 N=262144 sec128=1 threads=1,1,318631.7,318631.7,318631.7
+lrs_sign,set=1 k=4 N=262144 sec128=1 threads=1,10,106062.2,402200.5,113889.1
+lrs_verify,set=1 k=4 N=262144 sec128=1 threads=1,10,34159.9,36946.8,33692.0
+size,set=1 k=4 N=262144 sec128=1 threads=1,sig_bytes=21418 proof_bytes=21162 tag_bytes=256 pk_bytes=256 mean_attempts=4.90
+ring_digest,set=1 k=5 N=2097152 sec128=1 threads=1,1,2599634.8,2599634.8,2599634.8
+lrs_sign,set=1 k=5 N=2097152 sec128=1 threads=1,10,687440.0,1247249.0,663126.2
+lrs_verify,set=1 k=5 N=2097152 sec128=1 threads=1,10,228504.5,268223.0,229830.7
+size,set=1 k=5 N=2097152 sec128=1 threads=1,sig_bytes=21934 proof_bytes=21678 tag_bytes=256 pk_bytes=256 mean_attempts=4.30
