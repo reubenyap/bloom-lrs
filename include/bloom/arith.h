@@ -24,13 +24,22 @@ inline constexpr uint32_t INV2 = (Q + 1) / 2; // 2^-1 mod q
 inline int64_t centered(uint32_t x) { return x > Q / 2 ? int64_t(x) - Q : int64_t(x); } // representative in (-q/2, q/2]
 inline uint32_t from_int(int64_t v) { int64_t r = v % int64_t(Q); return uint32_t(r < 0 ? r + Q : r); }
 
+// R_q products via exact integer products: negacyclic NTTs modulo three 31-bit primes, CRT back to Z, then mod q.
+// Centred inputs keep a sum of up to 2^14 products inside the CRT range, so matrix-vector products can
+// accumulate in the NTT domain and pay one inverse transform per output.
+struct NttPoly { std::array<std::array<uint32_t, D>, 3> v; };
+NttPoly to_ntt(const Poly& a);
+Poly from_ntt(const NttPoly& a);
+void ntt_mul_acc(NttPoly& acc, const NttPoly& a, const NttPoly& b); // acc += a * b
+std::vector<NttPoly> to_ntt(const std::vector<Poly>& v);
+
 Poly poly_add(const Poly& a, const Poly& b);
 Poly poly_sub(const Poly& a, const Poly& b);
 Poly poly_scale(const Poly& a, uint32_t s);
 Poly sigma(const Poly& a);                 // automorphism sigma_{-1}: X -> X^{-1}
 Poly mul_xk(const Poly& a, std::size_t k); // a * X^k, k < 2D
-// Negacyclic product in R_q.
-// ponytail: schoolbook with 128-bit accumulators; Karatsuba / CRT-NTT only if profiling shows ring mults matter.
+// Negacyclic product in R_q. Schoolbook with 128-bit accumulators: faster than a one-off NTT round trip
+// (3.7 us vs ~4.5 us); the NTT pays off where transforms are shared, as in matrix-vector products.
 Poly poly_mul(const Poly& a, const Poly& b);
 
 // Ring of N public keys, each nd coefficients mod p, stored key after key (the columns of T).

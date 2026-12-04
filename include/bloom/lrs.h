@@ -32,6 +32,7 @@ struct PublicParams {
     PolyVec A, B;   // key and tag matrices over R_p (coefficients < p), row-major
     PolyVec A1, A2; // ABDLOP: ncm x m1, ncm x m2
     PolyVec Bm;     // BDLOP rows x m2: [sign] [w_1..w_k] [range mask x4] [garbage x4] [quadratic garbage]
+    std::vector<NttPoly> Ah, Bh, A1h, A2h, Bmh; // the same matrices in the NTT domain
 };
 PublicParams setup(const Params& prm, const Seed& seed);
 

@@ -23,3 +23,6 @@ add_test(NAME lrs COMMAND test_lrs)
 
 add_executable(bench_kernels bench/bench_kernels.cpp)
 target_link_libraries(bench_kernels bloom_lrs)
+
+add_executable(bench_lrs bench/bench_lrs.cpp)
+target_link_libraries(bench_lrs bloom_lrs)

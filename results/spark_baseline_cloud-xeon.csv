@@ -1,0 +1,20 @@
+name,param,runs,median_us,p90_us
+grootle_prove,k=0 N=64,20,3870.581,4128.214
+grootle_verify,k=0 N=64,20,4931.194,5140.063
+grootle_verify_batch,k=0 N=64 sigs=8,20,8184.501,8779.898
+size,k=0 N=64,grootle_proof_bytes=751
+grootle_prove,k=1 N=512,20,35193.255,37478.855
+grootle_verify,k=1 N=512,20,33810.662,34898.680
+grootle_verify_batch,k=1 N=512 sigs=8,20,38835.700,42250.079
+size,k=1 N=512,grootle_proof_bytes=1043
+grootle_prove,k=2 N=4096,20,311271.179,346243.704
+grootle_verify,k=2 N=4096,20,246301.378,303167.650
+grootle_verify_batch,k=2 N=4096 sigs=8,20,327365.979,357208.284
+size,k=2 N=4096,grootle_proof_bytes=1335
+grootle_prove,k=3 N=32768,20,2864650.697,3028376.258
+grootle_verify,k=3 N=32768,20,2194729.258,2376045.071
+grootle_verify_batch,k=3 N=32768 sigs=8,20,2154232.535,2444449.745
+size,k=3 N=32768,grootle_proof_bytes=1627
+grootle_prove,k=4 N=262144,3,25098849.153,25241842.496
+grootle_verify,k=4 N=262144,3,16017110.240,16111507.073
+grootle_verify_batch,k=4 N=262144 sigs=8,3,15532575.926,15744229.632

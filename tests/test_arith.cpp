@@ -65,6 +65,23 @@ int main() {
         assert(poly_mul(a, b) == mul_ref(a, b));
         assert(poly_mul(a, poly_add(b, c)) == poly_add(poly_mul(a, b), poly_mul(a, c)));
         assert(poly_mul(poly_mul(a, b), c) == poly_mul(a, poly_mul(b, c)));
+        NttPoly h{};
+        ntt_mul_acc(h, to_ntt(a), to_ntt(b));
+        assert(from_ntt(h) == mul_ref(a, b));
+    }
+    // Extremes of the centred range, where the CRT reconstruction is tightest.
+    for (uint32_t v : {Q / 2, Q / 2 + 1, Q - 1, 1u}) {
+        Poly a, b;
+        a.fill(v);
+        b.fill(Q / 2 + 1);
+        assert(poly_mul(a, b) == mul_ref(a, b));
+        NttPoly h{};
+        ntt_mul_acc(h, to_ntt(a), to_ntt(b));
+        assert(from_ntt(h) == mul_ref(a, b));
+        NttPoly acc{}; // 64 accumulated worst-case products
+        Poly sum{};
+        for (int i = 0; i < 64; i++) { ntt_mul_acc(acc, to_ntt(a), to_ntt(b)); sum = poly_add(sum, mul_ref(a, b)); }
+        assert(from_ntt(acc) == sum);
     }
 
     // fold against a direct per-entry computation.

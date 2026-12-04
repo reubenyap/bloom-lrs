@@ -44,10 +44,15 @@ Poly poly_of(const uint32_t* v) { Poly p; std::memcpy(p.data(), v, sizeof p); re
 void add_to(Poly& a, const Poly& b) { a = poly_add(a, b); }
 Poly tr(const Poly& a) { return poly_scale(poly_add(a, sigma(a)), INV2); } // sigma-trace (LNP22 Lemma 4.7)
 
-PolyVec matvec(const PolyVec& M, std::size_t rows, std::size_t cols, const Poly* x) {
-    PolyVec out(rows, Poly{});
-    for (std::size_t r = 0; r < rows; r++)
-        for (std::size_t j = 0; j < cols; j++) add_to(out[r], poly_mul(M[r * cols + j], x[j]));
+PolyVec matvec(const std::vector<NttPoly>& M, std::size_t rows, std::size_t cols, const Poly* x) {
+    std::vector<NttPoly> xh(cols);
+    for (std::size_t j = 0; j < cols; j++) xh[j] = to_ntt(x[j]);
+    PolyVec out(rows);
+    for (std::size_t r = 0; r < rows; r++) {
+        NttPoly acc{};
+        for (std::size_t j = 0; j < cols; j++) ntt_mul_acc(acc, M[r * cols + j], xh[j]);
+        out[r] = from_ntt(acc);
+    }
     return out;
 }
 
@@ -346,7 +351,7 @@ struct Ctx {
             add_to(pbin, poly_mul(sigma(poly_add(x1[i], half)), poly_add(x1[i], halfm)));
         PolyVec psel(k + 1);
         for (std::size_t i = 0; i <= k; i++) psel[i] = poly_sub(poly_mul(sones, x1[m + i]), b);
-        const PolyVec As = matvec(pp.A, P.n, m, x1.data());
+        const PolyVec As = matvec(pp.Ah, P.n, m, x1.data());
         PolyVec uw(k); // u'_i sigma(w'_i)
         for (std::size_t i = 0; i < k; i++) uw[i] = poly_mul(x1[m + i], sigma(xm[rows.w(i)]));
 
@@ -390,7 +395,7 @@ struct Ctx {
         PolyVec HQ2, HL1;
         hparts(x1, xm, c, HQ2, HL1);
         // Tag (S4) as a Type-1 relation: q2 (B s' - u b) = 0 over R_q.
-        const PolyVec Bs = matvec(pp.B, P.nB, P.m, x1.data());
+        const PolyVec Bs = matvec(pp.Bh, P.nB, P.m, x1.data());
         Poly q2{}, k0{}, l1{};
         for (std::size_t r = 0; r < P.nB; r++)
             add_to(l1, poly_mul(mu[r], poly_scale(poly_sub(Bs[r], poly_mul(uq[r], xm[rows.sign()])), Q2)));
@@ -449,7 +454,7 @@ Params make_params(int set, unsigned k, bool sec128) {
 }
 
 PublicParams setup(const Params& prm, const Seed& seed) {
-    PublicParams pp{prm, seed, {}, {}, {}, {}, {}};
+    PublicParams pp{prm, seed, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}};
     const uint32_t id = uint32_t(prm.set);
     const uint32_t pid = id | prm.k << 8 | uint32_t(prm.sec128) << 16;
     auto xa = xof(seed, "A", id), xb = xof(seed, "B", id);
@@ -459,6 +464,11 @@ PublicParams setup(const Params& prm, const Seed& seed) {
     pp.A1 = uniform_polys(x1, prm.ncm * prm.m1, Q);
     pp.A2 = uniform_polys(x2, prm.ncm * prm.m2, Q);
     pp.Bm = uniform_polys(x3, Rows{prm.k}.total() * prm.m2, Q);
+    pp.Ah = to_ntt(pp.A);
+    pp.Bh = to_ntt(pp.B);
+    pp.A1h = to_ntt(pp.A1);
+    pp.A2h = to_ntt(pp.A2);
+    pp.Bmh = to_ntt(pp.Bm);
     return pp;
 }
 
@@ -481,7 +491,7 @@ KeyPair keygen(const PublicParams& pp, const Seed& rnd) {
     do {
         for (auto& b : kp.sk.s) b = uint8_t(x.uniform_mod(2));
     } while (std::all_of(kp.sk.s.begin(), kp.sk.s.end(), [](uint8_t b) { return b == 0; }));
-    kp.pk = mod_p(matvec(pp.A, pp.prm.n, pp.prm.m, secret_polys(kp.sk).data()));
+    kp.pk = mod_p(matvec(pp.Ah, pp.prm.n, pp.prm.m, secret_polys(kp.sk).data()));
     return kp;
 }
 
@@ -504,7 +514,7 @@ Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std
 
     const PolyVec s = secret_polys(sk);
     Signature sig;
-    sig.tag = mod_p(matvec(pp.B, P.nB, m, s.data()));
+    sig.tag = mod_p(matvec(pp.Bh, P.nB, m, s.data()));
     const Transcript base = statement(pp, digest, sig.tag, msg);
 
     // Selectors: index = x_1 (N/d~) + ... + x_k d + x_{k+1}.
@@ -528,10 +538,10 @@ Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std
         std::vector<int64_t> s2v(m2 * D);
         for (auto& v : s2v) v = int64_t(rng.uniform_mod(3)) - 1;
         const PolyVec s2 = polys_of(s2v);
-        PolyVec tA = matvec(pp.A1, P.ncm, m1, x1.data());
-        const PolyVec A2s2 = matvec(pp.A2, P.ncm, m2, s2.data());
+        PolyVec tA = matvec(pp.A1h, P.ncm, m1, x1.data());
+        const PolyVec A2s2 = matvec(pp.A2h, P.ncm, m2, s2.data());
         for (std::size_t i = 0; i < P.ncm; i++) add_to(tA[i], A2s2[i]);
-        const PolyVec Bs2 = matvec(pp.Bm, rw.total(), m2, s2.data());
+        const PolyVec Bs2 = matvec(pp.Bmh, rw.total(), m2, s2.data());
 
         // Range proof mask and commitment.
         std::vector<int64_t> y3(RP);
@@ -606,10 +616,10 @@ Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std
         for (auto& v : y1v) v = gauss(rng, P.s1);
         for (auto& v : y2v) v = gauss(rng, P.s2);
         const PolyVec y1 = polys_of(y1v), y2 = polys_of(y2v);
-        PolyVec w = matvec(pp.A1, P.ncm, m1, y1.data());
-        const PolyVec A2y2 = matvec(pp.A2, P.ncm, m2, y2.data());
+        PolyVec w = matvec(pp.A1h, P.ncm, m1, y1.data());
+        const PolyVec A2y2 = matvec(pp.A2h, P.ncm, m2, y2.data());
         for (std::size_t i = 0; i < P.ncm; i++) add_to(w[i], A2y2[i]);
-        const PolyVec By2 = matvec(pp.Bm, rw.total(), m2, y2.data());
+        const PolyVec By2 = matvec(pp.Bmh, rw.total(), m2, y2.data());
         PolyVec ym(rw.msg()), sy1(m1), sym(rw.msg());
         for (std::size_t i = 0; i < rw.msg(); i++) { ym[i] = poly_sub(Poly{}, By2[i]); sym[i] = poly_add(xm[i], ym[i]); }
         for (std::size_t i = 0; i < m1; i++) sy1[i] = poly_add(x1[i], y1[i]);
@@ -705,7 +715,7 @@ bool verify(const PublicParams& pp, const Ring& ring, const Seed& digest, const 
 
     // Masked openings of the BDLOP messages: c t_i - b_i z2 = c m_i - b_i y2.
     const PolyVec Z1 = polys_of(z1), Z2 = polys_of(z2);
-    const PolyVec Bz2 = matvec(pp.Bm, rw.total(), m2, Z2.data());
+    const PolyVec Bz2 = matvec(pp.Bmh, rw.total(), m2, Z2.data());
     PolyVec zm(rw.msg());
     auto open = [&](std::size_t row, const Poly& t) { return poly_sub(poly_mul(c, t), Bz2[row]); };
     zm[rw.sign()] = open(rw.sign(), tb_ty[0]);
@@ -715,8 +725,8 @@ bool verify(const PublicParams& pp, const Ring& ring, const Seed& digest, const 
     const Poly f = open(rw.t(), tv[0]);
     if (poly_sub(C.F(Z1, zm, c), f) != tv[1]) return false;
 
-    PolyVec w = matvec(pp.A1, P.ncm, m1, Z1.data());
-    const PolyVec A2z2 = matvec(pp.A2, P.ncm, m2, Z2.data());
+    PolyVec w = matvec(pp.A1h, P.ncm, m1, Z1.data());
+    const PolyVec A2z2 = matvec(pp.A2h, P.ncm, m2, Z2.data());
     for (std::size_t i = 0; i < P.ncm; i++) w[i] = poly_sub(poly_add(w[i], A2z2[i]), poly_mul(c, tA[i]));
     tr.absorb(15, w);
     tr.absorb(16, tv);
