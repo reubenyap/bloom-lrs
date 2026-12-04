@@ -1,0 +1,101 @@
+// Spark baseline: Grootle (n = 8, m = k + 2, so N = 8^m = 2^(3k+6), the same ring sizes as BLOOM)
+// plus the Chaum v2 tag proof for one input. Built inside a Firo checkout by build.sh.
+// Prints CSV: name,param,runs,median_us,p90_us   and   size,param,bytes
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+
+#include "libspark/chaum.h"
+#include "libspark/grootle.h"
+#include "logging.h"
+#include "streams.h"
+#include "version.h"
+
+using namespace spark;
+
+// Firo's logger lives in bitcoin_util, which needs bls-dash; libspark only logs on failure paths.
+int LogPrintfCompat(const std::string& str, SourceLocation&&) { std::fputs(str.c_str(), stderr); return 0; }
+
+static void bench(const char* name, const char* param, int runs, const std::function<bool()>& f) {
+    std::vector<double> us;
+    for (int i = 0; i < runs + 1; i++) {
+        auto t0 = std::chrono::steady_clock::now();
+        if (!f()) { std::fprintf(stderr, "%s %s: check failed\n", name, param); std::exit(1); }
+        auto t1 = std::chrono::steady_clock::now();
+        if (i >= 1) us.push_back(std::chrono::duration<double, std::micro>(t1 - t0).count()); // 1 warm-up
+    }
+    std::sort(us.begin(), us.end());
+    std::printf("%s,%s,%d,%.3f,%.3f\n", name, param, runs, us[us.size() / 2], us[us.size() * 9 / 10]);
+    std::fflush(stdout);
+}
+
+template <typename T> static std::size_t ser_size(const T& x) {
+    CDataStream s(SER_NETWORK, PROTOCOL_VERSION);
+    s << x;
+    return s.size();
+}
+
+static GroupElement rnd() { GroupElement g; g.randomize(); return g; }
+static Scalar rnds() { Scalar s; s.randomize(); return s; }
+
+int main(int argc, char** argv) {
+    const std::size_t n = 8, max_m = argc > 1 ? std::atoi(argv[1]) : 7; // m = 7: N = 2,097,152
+    const std::size_t batch = 8;
+    std::puts("name,param,runs,median_us,p90_us");
+
+    for (std::size_t m = 2; m <= max_m; m++) {
+        std::size_t N = 1;
+        for (std::size_t i = 0; i < m; i++) N *= n;
+        GroupElement H = rnd();
+        std::vector<GroupElement> Gi(n * m), Hi(n * m);
+        for (auto& g : Gi) g = rnd();
+        for (auto& g : Hi) g = rnd();
+        // Distinct set members cheaply: an arithmetic progression of points (multi-exp cost does not depend on structure).
+        std::vector<GroupElement> S(N), V(N);
+        GroupElement dS = rnd(), dV = rnd(), accS = rnd(), accV = rnd();
+        for (std::size_t i = 0; i < N; i++) { S[i] = accS; V[i] = accV; accS += dS; accV += dV; }
+
+        // `batch` spenders at different indices, each with its own offsets S1 = S[l] - H*s, V1 = V[l] - H*v.
+        std::vector<std::size_t> idx(batch);
+        std::vector<Scalar> s(batch), v(batch);
+        std::vector<GroupElement> S1(batch), V1(batch);
+        std::vector<std::vector<unsigned char>> roots(batch, std::vector<unsigned char>(32, 7));
+        std::vector<std::size_t> sizes(batch, N);
+        for (std::size_t j = 0; j < batch; j++) {
+            idx[j] = (j * 7919 + 13) % N;
+            s[j] = rnds(); v[j] = rnds();
+            S1[j] = S[idx[j]] + (H * s[j]).inverse();
+            V1[j] = V[idx[j]] + (H * v[j]).inverse();
+        }
+
+        Grootle grootle(H, Gi, Hi, n, m);
+        std::vector<GrootleProof> proofs(batch);
+        for (std::size_t j = 0; j < batch; j++) grootle.prove(idx[j], s[j], S, S1[j], v[j], V, V1[j], roots[j], proofs[j]);
+
+        char p[64];
+        std::snprintf(p, sizeof p, "k=%zu N=%zu", m - 2, N);
+        const int runs = N >= (1u << 18) ? 3 : 20;
+        bench("grootle_prove", p, runs, [&] { GrootleProof pr; grootle.prove(idx[0], s[0], S, S1[0], v[0], V, V1[0], roots[0], pr); return true; });
+        bench("grootle_verify", p, runs, [&] { return grootle.verify(S, S1[0], V, V1[0], roots[0], N, proofs[0]); });
+        std::snprintf(p, sizeof p, "k=%zu N=%zu sigs=%zu", m - 2, N, batch);
+        bench("grootle_verify_batch", p, runs, [&] { return grootle.verify(S, S1, V, V1, roots, sizes, proofs); });
+        std::snprintf(p, sizeof p, "k=%zu N=%zu", m - 2, N);
+        std::printf("size,%s,grootle_proof_bytes=%zu\n", p, ser_size(proofs[0]));
+    }
+
+    // Chaum v2 tag proof, one input (independent of N).
+    GroupElement F = rnd(), G = rnd(), H = rnd(), U = rnd();
+    Scalar mu = rnds();
+    std::vector<Scalar> x{rnds()}, y{rnds()}, z{rnds()};
+    std::vector<GroupElement> S{F * x[0] + G * y[0] + H * z[0]};
+    std::vector<GroupElement> T{(U + G * y[0].negate()) * x[0].inverse()};
+    ChaumV2Context ctx;
+    Chaum chaum(F, G, H, U);
+    ChaumProofV2 proof;
+    chaum.prove_v2(mu, ctx, x, y, z, S, T, proof);
+    bench("chaum_v2_prove", "inputs=1", 200, [&] { ChaumProofV2 pr; chaum.prove_v2(mu, ctx, x, y, z, S, T, pr); return true; });
+    bench("chaum_v2_verify", "inputs=1", 200, [&] { return chaum.verify_v2(mu, ctx, S, T, proof); });
+    std::printf("size,inputs=1,chaum_v2_proof_bytes=%zu\n", ser_size(proof));
+}
