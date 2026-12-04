@@ -1,0 +1,84 @@
+// Correctness gates for the arithmetic core. Plain asserts; run via ctest.
+#undef NDEBUG
+#include <cassert>
+#include <cstdio>
+#include <string>
+
+#include "bloom/arith.h"
+#include "bloom/shake.h"
+
+using namespace bloom;
+
+static std::string hex(std::span<const uint8_t> b) {
+    std::string s;
+    char t[3];
+    for (uint8_t v : b) { std::snprintf(t, sizeof t, "%02x", v); s += t; }
+    return s;
+}
+
+static std::string shake_hex(std::span<const uint8_t> in, std::size_t n) {
+    std::vector<uint8_t> out(n);
+    Shake128 x(in);
+    x.squeeze(out);
+    return hex(out);
+}
+
+static Poly random_poly(Shake128& x) {
+    Poly a;
+    for (auto& c : a) c = x.uniform_mod(Q);
+    return a;
+}
+
+// Independent slow reference: reduce after every step.
+static Poly mul_ref(const Poly& a, const Poly& b) {
+    Poly c{};
+    for (std::size_t i = 0; i < D; i++)
+        for (std::size_t j = 0; j < D; j++) {
+            uint32_t t = mul_q(a[i], b[j]);
+            std::size_t k = (i + j) % D;
+            c[k] = i + j < D ? add_q(c[k], t) : sub_q(c[k], t);
+        }
+    return c;
+}
+
+int main() {
+    // SHAKE128 known answers (FIPS 202; checked against Python hashlib).
+    assert(shake_hex({}, 32) == "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26");
+    const uint8_t abc[] = {'a', 'b', 'c'};
+    assert(shake_hex(abc, 32) == "5881092dd818bf5cf8a3ddb793fbcba74097d5c526a6d35f97b83351940f2cc8");
+    std::vector<uint8_t> in(200), out(200);
+    for (int i = 0; i < 200; i++) in[i] = uint8_t(i); // longer than one 168-byte block
+    Shake128 y(in);
+    y.squeeze(out);
+    assert(hex(std::span(out).subspan(168)) == "635b9775fc9cb1027c1e431756302e109614ff269d8415f43b504fbdff98605f");
+
+    Shake128 x(abc);
+    for (int i = 0; i < 1000; i++) assert(x.uniform_mod(P) < P && x.uniform_mod(Q) < Q);
+
+    // X * X^63 = X^64 = -1 in R_q.
+    Poly X{}, X63{}, minus1{};
+    X[1] = 1; X63[63] = 1; minus1[0] = Q - 1;
+    assert(poly_mul(X, X63) == minus1);
+
+    for (int t = 0; t < 20; t++) {
+        Poly a = random_poly(x), b = random_poly(x), c = random_poly(x);
+        assert(poly_mul(a, b) == mul_ref(a, b));
+        assert(poly_mul(a, poly_add(b, c)) == poly_add(poly_mul(a, b), poly_mul(a, c)));
+        assert(poly_mul(poly_mul(a, b), c) == poly_mul(a, poly_mul(b, c)));
+    }
+
+    // fold against a direct per-entry computation.
+    Ring ring{128, std::vector<uint16_t>(128 * 50)};
+    for (auto& v : ring.coeffs) v = uint16_t(x.uniform_mod(P));
+    std::vector<uint32_t> phi(8 * 128);
+    for (auto& v : phi) v = x.uniform_mod(Q);
+    auto f = fold(phi, 8, ring);
+    for (std::size_t i = 0; i < 8; i++)
+        for (std::size_t c = 0; c < ring.size(); c++) {
+            uint32_t want = 0;
+            for (std::size_t r = 0; r < 128; r++) want = add_q(want, mul_q(phi[i * 128 + r], ring.coeffs[c * 128 + r]));
+            assert(f[i * ring.size() + c] == want);
+        }
+
+    std::puts("all arithmetic tests passed");
+}
