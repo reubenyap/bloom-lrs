@@ -18,3 +18,11 @@ size,k=3 N=32768,grootle_proof_bytes=1627
 grootle_prove,k=4 N=262144,3,25098849.153,25241842.496
 grootle_verify,k=4 N=262144,3,16017110.240,16111507.073
 grootle_verify_batch,k=4 N=262144 sigs=8,3,15532575.926,15744229.632
+size,k=4 N=262144,grootle_proof_bytes=1919
+grootle_prove,k=5 N=2097152,3,216956464.279,220807828.702
+grootle_verify,k=5 N=2097152,3,120513360.653,120675384.392
+grootle_verify_batch,k=5 N=2097152 sigs=8,3,123385551.530,123471906.174
+size,k=5 N=2097152,grootle_proof_bytes=2211
+chaum_v2_prove,inputs=1,200,545.385,562.582
+chaum_v2_verify,inputs=1,200,396.382,417.571
+size,inputs=1,chaum_v2_proof_bytes=169
