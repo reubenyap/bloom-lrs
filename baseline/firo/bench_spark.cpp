@@ -1,6 +1,7 @@
 // Spark baseline: Grootle (n = 8, m = k + 2, so N = 8^m = 2^(3k+6), the same ring sizes as BLOOM)
 // plus the Chaum v2 tag proof for one input. Built inside a Firo checkout by build.sh.
 // Prints CSV: name,param,runs,median_us,p90_us   and   size,param,bytes
+// Usage: bench_spark [max_m=7] [batch sizes... = 8]   e.g. bench_spark 5 1 8 32 128
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -42,7 +43,10 @@ static Scalar rnds() { Scalar s; s.randomize(); return s; }
 
 int main(int argc, char** argv) {
     const std::size_t n = 8, max_m = argc > 1 ? std::atoi(argv[1]) : 7; // m = 7: N = 2,097,152
-    const std::size_t batch = 8;
+    std::vector<std::size_t> batches; // proofs verified together over one set; Spark's batch cost is mostly fixed
+    for (int i = 2; i < argc; i++) batches.push_back(std::atoi(argv[i]));
+    if (batches.empty()) batches = {8};
+    const std::size_t batch = *std::max_element(batches.begin(), batches.end());
     std::puts("name,param,runs,median_us,p90_us");
 
     for (std::size_t m = 2; m <= max_m; m++) {
@@ -79,8 +83,14 @@ int main(int argc, char** argv) {
         const int runs = N >= (1u << 18) ? 3 : 20;
         bench("grootle_prove", p, runs, [&] { GrootleProof pr; grootle.prove(idx[0], s[0], S, S1[0], v[0], V, V1[0], roots[0], pr); return true; });
         bench("grootle_verify", p, runs, [&] { return grootle.verify(S, S1[0], V, V1[0], roots[0], N, proofs[0]); });
-        std::snprintf(p, sizeof p, "k=%zu N=%zu sigs=%zu", m - 2, N, batch);
-        bench("grootle_verify_batch", p, runs, [&] { return grootle.verify(S, S1, V, V1, roots, sizes, proofs); });
+        for (std::size_t b : batches) {
+            std::snprintf(p, sizeof p, "k=%zu N=%zu sigs=%zu", m - 2, N, b);
+            const std::vector<GroupElement> s1(S1.begin(), S1.begin() + b), v1(V1.begin(), V1.begin() + b);
+            const std::vector<std::vector<unsigned char>> rt(roots.begin(), roots.begin() + b);
+            const std::vector<std::size_t> sz(sizes.begin(), sizes.begin() + b);
+            const std::vector<GrootleProof> pr(proofs.begin(), proofs.begin() + b);
+            bench("grootle_verify_batch", p, runs, [&] { return grootle.verify(S, s1, V, v1, rt, sz, pr); });
+        }
         std::snprintf(p, sizeof p, "k=%zu N=%zu", m - 2, N);
         std::printf("size,%s,grootle_proof_bytes=%zu\n", p, ser_size(proofs[0]));
     }
