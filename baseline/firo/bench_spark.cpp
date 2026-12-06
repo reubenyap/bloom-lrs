@@ -1,12 +1,13 @@
 // Spark baseline: Grootle (n = 8, m = k + 2, so N = 8^m = 2^(3k+6), the same ring sizes as BLOOM)
 // plus the Chaum v2 tag proof for one input. Built inside a Firo checkout by build.sh.
 // Prints CSV: name,param,runs,median_us,p90_us   and   size,param,bytes
-// Usage: bench_spark [max_m=7] [batch sizes... = 8]   e.g. bench_spark 5 1 8 32 128
+// Usage: bench_spark [max_m=7 | min_m-max_m] [batch sizes... = 8]   e.g. bench_spark 5 1 8 32 128,  bench_spark 7-7 1 1024
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <thread>
 
 #include "libspark/chaum.h"
 #include "libspark/grootle.h"
@@ -42,14 +43,15 @@ static GroupElement rnd() { GroupElement g; g.randomize(); return g; }
 static Scalar rnds() { Scalar s; s.randomize(); return s; }
 
 int main(int argc, char** argv) {
-    const std::size_t n = 8, max_m = argc > 1 ? std::atoi(argv[1]) : 7; // m = 7: N = 2,097,152
+    std::size_t n = 8, min_m = 2, max_m = 7; // m = 7: N = 2,097,152
+    if (argc > 1 && std::sscanf(argv[1], "%zu-%zu", &min_m, &max_m) < 2) { max_m = min_m; min_m = 2; }
     std::vector<std::size_t> batches; // proofs verified together over one set; Spark's batch cost is mostly fixed
     for (int i = 2; i < argc; i++) batches.push_back(std::atoi(argv[i]));
     if (batches.empty()) batches = {8};
     const std::size_t batch = *std::max_element(batches.begin(), batches.end());
     std::puts("name,param,runs,median_us,p90_us");
 
-    for (std::size_t m = 2; m <= max_m; m++) {
+    for (std::size_t m = min_m; m <= max_m; m++) {
         std::size_t N = 1;
         for (std::size_t i = 0; i < m; i++) N *= n;
         GroupElement H = rnd();
@@ -62,12 +64,16 @@ int main(int argc, char** argv) {
         for (std::size_t i = 0; i < N; i++) { S[i] = accS; V[i] = accV; accS += dS; accV += dV; }
 
         // `batch` spenders at different indices, each with its own offsets S1 = S[l] - H*s, V1 = V[l] - H*v.
+        // ponytail: past 128, spender j repeats spender j % 128 (statement and proof). Batch verification draws fresh
+        // weights per proof and its cost does not depend on the values, so this times the same work without proving
+        // thousands of proofs (hours at 2,097,152 keys). Distinct proofs for every j if that assumption is ever in doubt.
+        const std::size_t distinct = std::min<std::size_t>(batch, 128);
         std::vector<std::size_t> idx(batch);
         std::vector<Scalar> s(batch), v(batch);
         std::vector<GroupElement> S1(batch), V1(batch);
         std::vector<std::vector<unsigned char>> roots(batch, std::vector<unsigned char>(32, 7));
         std::vector<std::size_t> sizes(batch, N);
-        for (std::size_t j = 0; j < batch; j++) {
+        for (std::size_t j = 0; j < distinct; j++) {
             idx[j] = (j * 7919 + 13) % N;
             s[j] = rnds(); v[j] = rnds();
             S1[j] = S[idx[j]] + (H * s[j]).inverse();
@@ -76,11 +82,23 @@ int main(int argc, char** argv) {
 
         Grootle grootle(H, Gi, Hi, n, m);
         std::vector<GrootleProof> proofs(batch);
-        for (std::size_t j = 0; j < batch; j++) grootle.prove(idx[j], s[j], S, S1[j], v[j], V, V1[j], roots[j], proofs[j]);
+        // Untimed setup, so proofs are made on half the cores (leaves the machine usable; proofs[0] first, so any lazy
+        // library init happens on one thread).
+        // Every proof is checked by the timed verification below, so a bad one would stop the run.
+        grootle.prove(idx[0], s[0], S, S1[0], v[0], V, V1[0], roots[0], proofs[0]);
+        std::vector<std::thread> pool;
+        const std::size_t T = std::max(1u, std::thread::hardware_concurrency() / 2);
+        for (std::size_t t = 0; t < T; t++)
+            pool.emplace_back([&, t] { for (std::size_t j = 1 + t; j < distinct; j += T) grootle.prove(idx[j], s[j], S, S1[j], v[j], V, V1[j], roots[j], proofs[j]); });
+        for (auto& th : pool) th.join();
+        for (std::size_t j = distinct; j < batch; j++) {
+            const std::size_t i = j % distinct;
+            idx[j] = idx[i]; s[j] = s[i]; v[j] = v[i]; S1[j] = S1[i]; V1[j] = V1[i]; proofs[j] = proofs[i];
+        }
 
         char p[64];
         std::snprintf(p, sizeof p, "k=%zu N=%zu", m - 2, N);
-        const int runs = N >= (1u << 18) ? 3 : 20;
+        const int runs = N > (1u << 18) ? 5 : 20; // 5 runs only at 2,097,152 keys, where one verification takes minutes
         bench("grootle_prove", p, runs, [&] { GrootleProof pr; grootle.prove(idx[0], s[0], S, S1[0], v[0], V, V1[0], roots[0], pr); return true; });
         bench("grootle_verify", p, runs, [&] { return grootle.verify(S, S1[0], V, V1[0], roots[0], N, proofs[0]); });
         for (std::size_t b : batches) {

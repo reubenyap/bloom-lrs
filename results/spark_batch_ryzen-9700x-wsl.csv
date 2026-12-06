@@ -1,0 +1,64 @@
+name,param,runs,median_us,p90_us
+grootle_prove,k=0 N=64,20,2501.678,2646.357
+grootle_verify,k=0 N=64,20,3246.373,3837.013
+grootle_verify_batch,k=0 N=64 sigs=1,20,3208.341,3472.623
+grootle_verify_batch,k=0 N=64 sigs=8,20,5412.380,5596.028
+grootle_verify_batch,k=0 N=64 sigs=32,20,13064.450,17732.873
+grootle_verify_batch,k=0 N=64 sigs=128,20,41276.968,44238.953
+grootle_verify_batch,k=0 N=64 sigs=512,20,154498.765,162245.245
+grootle_verify_batch,k=0 N=64 sigs=1024,20,304216.175,310329.541
+grootle_verify_batch,k=0 N=64 sigs=2048,20,600751.398,617067.285
+size,k=0 N=64,grootle_proof_bytes=751
+grootle_prove,k=1 N=512,20,23782.269,24569.499
+grootle_verify,k=1 N=512,20,22904.623,23765.697
+grootle_verify_batch,k=1 N=512 sigs=1,20,23264.692,24296.649
+grootle_verify_batch,k=1 N=512 sigs=8,20,26171.758,30974.401
+grootle_verify_batch,k=1 N=512 sigs=32,20,37218.136,41308.350
+grootle_verify_batch,k=1 N=512 sigs=128,20,77243.733,78820.294
+grootle_verify_batch,k=1 N=512 sigs=512,20,243947.126,253818.493
+grootle_verify_batch,k=1 N=512 sigs=1024,20,471501.305,488105.955
+grootle_verify_batch,k=1 N=512 sigs=2048,20,892074.360,909446.108
+size,k=1 N=512,grootle_proof_bytes=1043
+grootle_prove,k=2 N=4096,20,195719.899,201913.969
+grootle_verify,k=2 N=4096,20,172578.686,182441.977
+grootle_verify_batch,k=2 N=4096 sigs=1,20,172030.156,177556.016
+grootle_verify_batch,k=2 N=4096 sigs=8,20,177749.839,180993.338
+grootle_verify_batch,k=2 N=4096 sigs=32,20,195297.880,205873.913
+grootle_verify_batch,k=2 N=4096 sigs=128,20,270364.738,276292.383
+grootle_verify_batch,k=2 N=4096 sigs=512,20,567535.237,577215.173
+grootle_verify_batch,k=2 N=4096 sigs=1024,20,959696.737,973002.212
+grootle_verify_batch,k=2 N=4096 sigs=2048,20,1782517.809,1836020.085
+size,k=2 N=4096,grootle_proof_bytes=1335
+grootle_prove,k=3 N=32768,20,1694554.604,1714540.949
+grootle_verify,k=3 N=32768,20,1339624.752,1350467.265
+grootle_verify_batch,k=3 N=32768 sigs=1,20,1342040.368,1366622.670
+grootle_verify_batch,k=3 N=32768 sigs=8,20,1368367.809,1398114.152
+grootle_verify_batch,k=3 N=32768 sigs=32,20,1429467.289,1458328.420
+grootle_verify_batch,k=3 N=32768 sigs=128,20,1718861.122,1735007.935
+grootle_verify_batch,k=3 N=32768 sigs=512,20,2796640.101,2845941.609
+grootle_verify_batch,k=3 N=32768 sigs=1024,20,4277953.024,4351713.417
+grootle_verify_batch,k=3 N=32768 sigs=2048,20,7206254.216,7374757.000
+size,k=3 N=32768,grootle_proof_bytes=1627
+grootle_prove,k=4 N=262144,20,14913666.662,15109408.028
+grootle_verify,k=4 N=262144,20,10604537.229,10758079.240
+grootle_verify_batch,k=4 N=262144 sigs=1,20,10406536.788,10701793.493
+grootle_verify_batch,k=4 N=262144 sigs=8,20,10621505.507,10816887.330
+grootle_verify_batch,k=4 N=262144 sigs=32,20,11173704.420,11396897.305
+grootle_verify_batch,k=4 N=262144 sigs=128,20,12966294.496,13166800.222
+grootle_verify_batch,k=4 N=262144 sigs=512,20,20323098.944,20654085.665
+grootle_verify_batch,k=4 N=262144 sigs=1024,20,30098538.777,30711257.211
+grootle_verify_batch,k=4 N=262144 sigs=2048,20,49293387.761,49576733.984
+size,k=4 N=262144,grootle_proof_bytes=1919
+chaum_v2_prove,inputs=1,200,375.522,434.744
+chaum_v2_verify,inputs=1,200,276.675,331.108
+size,inputs=1,chaum_v2_proof_bytes=169
+grootle_prove,k=5 N=2097152,5,132618964.814,134721957.341
+grootle_verify,k=5 N=2097152,5,81053738.167,82316195.889
+grootle_verify_batch,k=5 N=2097152 sigs=1,5,83807244.211,86246189.191
+grootle_verify_batch,k=5 N=2097152 sigs=8,5,85161414.560,87927333.078
+grootle_verify_batch,k=5 N=2097152 sigs=32,5,88619744.547,89988906.122
+grootle_verify_batch,k=5 N=2097152 sigs=128,5,102085807.466,102692363.612
+grootle_verify_batch,k=5 N=2097152 sigs=512,5,156986503.580,159653441.334
+grootle_verify_batch,k=5 N=2097152 sigs=1024,5,233078227.401,241185930.617
+grootle_verify_batch,k=5 N=2097152 sigs=2048,5,371307885.784,391828072.854
+size,k=5 N=2097152,grootle_proof_bytes=2211
