@@ -2,7 +2,7 @@
 # Builds the Spark baseline (bench_spark) inside a Firo checkout, compiling only libspark + secp256k1.
 # Usage: baseline/firo/build.sh [firo_dir]     Needs: cmake, ninja, Boost headers+libs, OpenSSL, GMP, zlib.
 # Then:  <firo_dir>/build/bin/bench_spark 7 > results/spark.csv   (7 = Grootle m, i.e. N = 8^7 = 2,097,152)
-#        <firo_dir>/build/bin/bench_spark 5 1 8 32 128           (batch verification of 1, 8, 32 and 128 proofs)
+#        <firo_dir>/build/bin/bench_spark 5 1 8 32 128           (batch verification of 1, 8, 32 and 128 proofs; "7-7" runs m = 7 only)
 set -euo pipefail
 FIRO_COMMIT=05f23848a3a40e508186788cd8bb6fe72ccf329c   # firoorg/firo master, 28 Nov 2026
 HERE=$(cd "$(dirname "$0")" && pwd)
