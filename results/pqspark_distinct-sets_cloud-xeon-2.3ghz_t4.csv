@@ -1,0 +1,17 @@
+name,param,runs,median_us,p90_us,mean_us
+build_set,N=32768 (H_c and digest for every coin),1,401515.4,401515.4,401515.4
+expand_keys,in=2 out=2 sets=2 threads=4,1,19513.4,19513.4,19513.4
+tx_prove,in=2 out=2 sets=2 threads=4,10,219269.3,442719.2,187008.4
+tx_prove_per_attempt,in=2 out=2 sets=2 threads=4,10,49191.0,58143.6,49540.4
+tx_verify,in=2 out=2 sets=2 threads=4,10,41827.0,50736.1,42117.8
+size,in=2 out=2 sets=2 threads=4,proof_bytes=44774 mean_attempts=3.90
+expand_keys,in=4 out=2 sets=4 threads=4,1,33899.3,33899.3,33899.3
+tx_prove,in=4 out=2 sets=4 threads=4,10,503345.9,1667445.2,595424.6
+tx_prove_per_attempt,in=4 out=2 sets=4 threads=4,10,87760.3,95673.5,88437.3
+tx_verify,in=4 out=2 sets=4 threads=4,10,75569.2,84380.0,76123.9
+size,in=4 out=2 sets=4 threads=4,proof_bytes=67363 mean_attempts=6.80
+expand_keys,in=8 out=2 sets=8 threads=4,1,76044.7,76044.7,76044.7
+tx_prove,in=8 out=2 sets=8 threads=4,10,329678.4,1181867.6,373935.0
+tx_prove_per_attempt,in=8 out=2 sets=8 threads=4,10,164839.2,198171.5,168006.8
+tx_verify,in=8 out=2 sets=8 threads=4,10,133206.5,159343.4,135168.6
+size,in=8 out=2 sets=8 threads=4,proof_bytes=110981 mean_attempts=2.20
