@@ -32,6 +32,10 @@ NttPoly to_ntt(const Poly& a);
 Poly from_ntt(const NttPoly& a);
 void ntt_mul_acc(NttPoly& acc, const NttPoly& a, const NttPoly& b); // acc += a * b
 std::vector<NttPoly> to_ntt(const std::vector<Poly>& v);
+// The same exact-integer products for other moduli (PQ Spark's per-shape q up to 2^37): centred inputs with
+// |a_j| < 2^62 in, centred exact result out. Sums of products must stay below 2^92 in magnitude.
+NttPoly to_ntt_i64(const int64_t* a);
+void from_ntt_i128(const NttPoly& a, __int128* out);
 
 Poly poly_add(const Poly& a, const Poly& b);
 Poly poly_sub(const Poly& a, const Poly& b);
@@ -51,7 +55,7 @@ struct Ring {
 
 // The linear-in-N kernels (BLOOM Figs. 8-9). The ring relation T v = A s holds mod p, so every recursion
 // challenge and every folded matrix lives mod p (the proof lifts each check to mod q by a factor q2).
-// Columns are contiguous, of length len <= 128; phi entries are in [0, p).
+// Columns are contiguous, of length len <= 768; phi entries are in [0, p).
 
 // out[i*ncols + c] = <phi_i, col_c> mod p.
 std::vector<uint16_t> fold(std::span<const uint16_t> phi, std::size_t rows, std::span<const uint16_t> cols, std::size_t len);

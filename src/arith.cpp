@@ -157,6 +157,34 @@ NttPoly to_ntt(const Poly& a) {
     return r;
 }
 
+NttPoly to_ntt_i64(const int64_t* a) {
+    NttPoly r;
+    for (int i = 0; i < 3; i++) {
+        const int64_t p = NP[i];
+        for (std::size_t j = 0; j < D; j++) { int64_t v = a[j] % p; r.v[i][j] = uint32_t(v < 0 ? v + p : v); }
+    }
+    ntt_fwd<0>(r.v[0].data());
+    ntt_fwd<1>(r.v[1].data());
+    ntt_fwd<2>(r.v[2].data());
+    return r;
+}
+
+void from_ntt_i128(const NttPoly& in, __int128* out) {
+    NttPoly a = in;
+    ntt_inv<0>(a.v[0].data());
+    ntt_inv<1>(a.v[1].data());
+    ntt_inv<2>(a.v[2].data());
+    const unsigned __int128 P3 = (unsigned __int128)NP[0] * NP[1] * NP[2];
+    for (std::size_t j = 0; j < D; j++) { // Garner CRT, then centre
+        const uint64_t r0 = a.v[0][j], r1 = a.v[1][j], r2 = a.v[2][j];
+        const uint64_t t1 = (r1 + NP[1] - r0 % NP[1]) % NP[1] * T.inv_p0_mod_p1 % NP[1];
+        const uint64_t x01 = r0 + uint64_t(NP[0]) * t1;
+        const uint64_t t2 = (r2 + NP[2] - x01 % NP[2]) % NP[2] * T.inv_p0p1_mod_p2 % NP[2];
+        const unsigned __int128 x = x01 + (unsigned __int128)NP[0] * NP[1] * t2;
+        out[j] = x > T.half ? -(__int128)(P3 - x) : (__int128)x;
+    }
+}
+
 std::vector<NttPoly> to_ntt(const std::vector<Poly>& v) {
     std::vector<NttPoly> out(v.size());
     for (std::size_t i = 0; i < v.size(); i++) out[i] = to_ntt(v[i]);
@@ -191,19 +219,30 @@ Poly from_ntt(const NttPoly& in) {
 namespace {
 
 unsigned fold_threads = 1;
-constexpr std::size_t MAXLEN = 128;
+constexpr std::size_t MAXLEN = 768, CHUNK = 128; // up to 12-polynomial columns (PQ Spark)
 
-// Centred phi (|phi| <= p/2) against the byte halves of a column: each sum is below 128 * 2^15 * 2^8 = 2^30,
-// so int32 accumulators suffice and the int16 x int16 -> int32 pattern vectorises (pmaddwd).
+// Centred phi (|phi| <= p/2) against the byte halves of a column: each sum over a chunk of 128 is below
+// 128 * 2^15 * 2^8 = 2^30, so int32 accumulators suffice and the int16 x int16 -> int32 pattern vectorises (pmaddwd).
 inline void dots(const int16_t* ph, std::size_t rows, std::size_t len, const uint16_t* col, uint16_t* out,
                  std::size_t stride) {
     int16_t lo[MAXLEN], hi[MAXLEN];
     for (std::size_t r = 0; r < len; r++) { lo[r] = int16_t(col[r] & 0xff); hi[r] = int16_t(col[r] >> 8); }
     for (std::size_t i = 0; i < rows; i++) {
         const int16_t* f = ph + i * len;
-        int32_t a = 0, b = 0;
-        for (std::size_t r = 0; r < len; r++) { a += int32_t(f[r]) * lo[r]; b += int32_t(f[r]) * hi[r]; }
-        const int64_t v = (int64_t(b) * 256 + a) % int64_t(P);
+        int64_t tot = 0;
+        if (len <= CHUNK) { // the ring-signature case: one tight loop
+            int32_t a = 0, b = 0;
+            for (std::size_t r = 0; r < len; r++) { a += int32_t(f[r]) * lo[r]; b += int32_t(f[r]) * hi[r]; }
+            tot = int64_t(b) * 256 + a;
+        } else {
+            for (std::size_t r0 = 0; r0 < len; r0 += CHUNK) {
+                const std::size_t r1 = std::min(len, r0 + CHUNK);
+                int32_t a = 0, b = 0;
+                for (std::size_t r = r0; r < r1; r++) { a += int32_t(f[r]) * lo[r]; b += int32_t(f[r]) * hi[r]; }
+                tot += int64_t(b) * 256 + a;
+            }
+        }
+        const int64_t v = tot % int64_t(P);
         out[i * stride] = uint16_t(v < 0 ? v + P : v);
     }
 }

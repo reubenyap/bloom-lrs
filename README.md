@@ -59,14 +59,48 @@ On any rejection the prover restarts with a fresh sign b, as the bimodal analysi
 - **Sign in the range proof.** The binary proof covers (b + 1)/2, so the projection R also covers b's constant
   coefficient; s3 uses ||e|| = sqrt(md + k + 2) instead of sqrt(md + k + 1).
 - **l = 8,** per the LRS draft's footnote (BLOOM's l = 16 conflicts with l d~ <= d).
-- **No commitment compression** (BLOOM's 13.1 KB applies LNP22 App. A; deferred). Sizes match the
-  uncompressed formula of BLOOM.pdf Sec. 6 minus about 1 bit per Gaussian coefficient, because z1, z2, z3 are
-  Golomb-Rice coded instead of the "2.57 + ceil(log s)" bound.
-- **Ring digest.** The ring is bound into the transcript through a digest the caller computes once per ring
-  (hashing 512 MB per signature at N = 2^21 would dominate everything else).
+- **Commitment compression** (LNP22 App. A, Fig. 18) with the project's per-shape (n_cm, m2, D, gamma). The prover
+  sends the high part of t_A, hashes the high part w1 of w, and replaces the last n_cm polynomials of z2 by a hint.
+  The verifier recomputes w1 and the vector u that stands in for the missing response, and bounds ||(z21, u)||
+  by B of LNP22 Thm A.2. The hint is 0 for 74% to 94% of coefficients and otherwise almost always 1 or -1.
+- **Proof bytes** have one valid encoding and a fixed length per shape. The layout is documented at the top of
+  `tools/pqspark_proof_ref.py`, an independent Python decoder that `ctest` runs on the vectors in `tests/vectors`.
+  Fields are the Fiat-Shamir messages in order, each byte aligned and hashed exactly as it stands in the proof;
+  responses are Golomb-Rice coded with a capped quotient; zero bits pad the proof to the length in the table
+  (the mean plus ten standard deviations of the coded part; the prover restarts if a proof does not fit, which
+  did not happen in about 600 measured proofs). The spec still leaves the layout open, so this is a proposal for it.
+- **One generated table.** `tools/gen_pqspark_shapes.py` writes `src/pqspark_shapes.inc` and
+  `tools/pqspark_shapes.json` from the size model's output: dimensions, (D, gamma), code parameters, squared norm
+  bounds as integers and proof lengths. The verifier uses no floating point.
+- Sizes are in the table above and include 88 to 214 bytes of padding. Before compression the same shapes took
+  18,703, 34,520, 44,769, 67,348, 110,980 and 147,196 bytes. Matrix labels ("A_s", ..., "A1", "A2", "B") are this file's choice.
+- **Four garbage polynomials** through the trace trick (LNP22 Sec. 4.4) for the 8 batching rows, so the proof has
+  11 n + 9 BDLOP rows.
+- **Inputs on the same anonymity set share one fold**, which the shared level challenges allow. A transaction
+  whose inputs all spend from one set pays for one pass over that set.
+- **Not implemented:** the KEM, addresses, the payload and tx_digest, consensus rules. The prover checks its
+  witness against the statement and refuses otherwise; there is no test that drives the verifier with a
+  malicious prover beyond tampering with honest proofs and statements.
+
+Timings (cloud Xeon 2.3 GHz, one thread, -O3 without -march; `results/pqspark_*`), one set of 2^15 coins for all
+inputs / one set per input:
+
+| Shape (in, out) | Verify (ms) | Prover, one attempt (ms) | Proof (bytes) |
+| --- | --- | --- | --- |
+| 0, 1 | 4.5 | 6.9 | 15,625 |
+| 1, 2 | 40 | 46 | 31,265 |
+| 2, 2 | 48 / 74 | 58 / 87 | 41,593 |
+| 4, 2 | 65 / 139 | 83 / 162 | 63,947 |
+| 8, 2 | 104 / 276 | 138 / 318 | 107,178 |
+| 8, 16 | 152 | 197 | 143,489 |
+
+The prover needs 4.67 attempts on average, and every attempt repeats the fold. Not counted: building a set
+(H_c and digest for 2^15 coins, 0.4 s once, incremental on a node) and expanding a shape's commitment keys
+(4 to 74 ms once per shape).
 
 ## Known shortcuts (benchmark-grade, not production)
 
 - Gaussian sampling rounds a Box-Muller sample; not constant time and only statistically close to D_s.
 - The challenge-norm test uses doubles (`-ffp-contract=off` keeps it identical across CPUs).
 - Rejection sampling and all arithmetic branch on secrets.
+- The same holds for the PQ Spark prover; its verifier's norm checks use doubles.
