@@ -7,7 +7,7 @@ from math import sqrt, floor, log2, erf, ceil
 
 d, K, NY, NG, RP = 64, 3, 4, 4, 256
 ETA, G1, GB, G2, GE, TB, KAPPA = 140, 1.2, 1.2, 1.2, 1.0, 1.64, 8
-RICE_CAP = 15          # largest unary quotient; honest coefficients exceed it with probability below 2^-50 each
+RICE_CAP = 15          # largest unary quotient; an honest coefficient exceeds it (beyond 8 sigma) with probability at most about 2^-49
 HINT_K = 0             # Rice parameter of the hint
 
 def cdf(x, s): return 0.5 * (1 + erf(x / (s * sqrt(2))))

@@ -68,12 +68,12 @@ On any rejection the prover restarts with a fresh sign b, as the bimodal analysi
   Fields are the Fiat-Shamir messages in order, each byte aligned and hashed exactly as it stands in the proof;
   responses are Golomb-Rice coded with a capped quotient; zero bits pad the proof to the length in the table
   (the mean plus ten standard deviations of the coded part; the prover restarts if a proof does not fit, which
-  did not happen in 500 measured proofs). The spec still leaves the layout open, so this is a proposal for it.
+  did not happen in about 600 measured proofs). The spec still leaves the layout open, so this is a proposal for it.
 - **One generated table.** `tools/gen_pqspark_shapes.py` writes `src/pqspark_shapes.inc` and
   `tools/pqspark_shapes.json` from the size model's output: dimensions, (D, gamma), code parameters, squared norm
   bounds as integers and proof lengths. The verifier uses no floating point.
-- Sizes: mint 15.6 KB, 1-2 31.3 KB, 2-2 41.6 KB, 4-2 63.9 KB, 8-2 107.2 KB, 8-16 143.5 KB, each including 0.1 to
-  0.2 KB of padding. Matrix labels ("A_s", ..., "A1", "A2", "B") are this file's choice.
+- Sizes are in the table above and include 88 to 214 bytes of padding. Before compression the same shapes took
+  18,703, 34,520, 44,769, 67,348, 110,980 and 147,196 bytes. Matrix labels ("A_s", ..., "A1", "A2", "B") are this file's choice.
 - **Four garbage polynomials** through the trace trick (LNP22 Sec. 4.4) for the 8 batching rows, so the proof has
   11 n + 9 BDLOP rows.
 - **Inputs on the same anonymity set share one fold**, which the shared level challenges allow. A transaction
@@ -85,14 +85,14 @@ On any rejection the prover restarts with a fresh sign b, as the bimodal analysi
 Timings (cloud Xeon 2.3 GHz, one thread, -O3 without -march; `results/pqspark_*`), one set of 2^15 coins for all
 inputs / one set per input:
 
-| Shape (in, out) | Verify (ms) | Prover, one attempt (ms) | Proof (KB) |
+| Shape (in, out) | Verify (ms) | Prover, one attempt (ms) | Proof (bytes) |
 | --- | --- | --- | --- |
-| 0, 1 | 4.5 | 6.9 | 15.6 |
-| 1, 2 | 40 | 46 | 31.3 |
-| 2, 2 | 48 / 74 | 58 / 87 | 41.6 |
-| 4, 2 | 65 / 139 | 83 / 162 | 63.9 |
-| 8, 2 | 104 / 276 | 138 / 318 | 107.2 |
-| 8, 16 | 152 | 197 | 143.5 |
+| 0, 1 | 4.5 | 6.9 | 15,625 |
+| 1, 2 | 40 | 46 | 31,265 |
+| 2, 2 | 48 / 74 | 58 / 87 | 41,593 |
+| 4, 2 | 65 / 139 | 83 / 162 | 63,947 |
+| 8, 2 | 104 / 276 | 138 / 318 | 107,178 |
+| 8, 16 | 152 | 197 | 143,489 |
 
 The prover needs 4.67 attempts on average, and every attempt repeats the fold. Not counted: building a set
 (H_c and digest for 2^15 coins, 0.4 s once, incremental on a node) and expanding a shape's commitment keys
