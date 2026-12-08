@@ -87,12 +87,12 @@ inputs / one set per input:
 
 | Shape (in, out) | Verify (ms) | Prover, one attempt (ms) | Proof (KB) |
 | --- | --- | --- | --- |
-| 0, 1 | 4.1 | 5.9 | 18.7 |
-| 1, 2 | 38 | 43 | 34.5 |
-| 2, 2 | 46 / 66 | 54 / 76 | 44.8 |
-| 4, 2 | 63 / 120 | 78 / 136 | 67.3 |
-| 8, 2 | 103 / 242 | 133 / 273 | 111.0 |
-| 8, 16 | 145 | 197 | 147.2 |
+| 0, 1 | 4.5 | 6.9 | 15.6 |
+| 1, 2 | 40 | 46 | 31.3 |
+| 2, 2 | 48 / 74 | 58 / 87 | 41.6 |
+| 4, 2 | 65 / 139 | 83 / 162 | 63.9 |
+| 8, 2 | 104 / 276 | 138 / 318 | 107.2 |
+| 8, 16 | 152 | 197 | 143.5 |
 
 The prover needs 4.67 attempts on average, and every attempt repeats the fold. Not counted: building a set
 (H_c and digest for 2^15 coins, 0.4 s once, incremental on a node) and expanding a shape's commitment keys
