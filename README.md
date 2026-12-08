@@ -59,47 +59,23 @@ On any rejection the prover restarts with a fresh sign b, as the bimodal analysi
 - **Sign in the range proof.** The binary proof covers (b + 1)/2, so the projection R also covers b's constant
   coefficient; s3 uses ||e|| = sqrt(md + k + 2) instead of sqrt(md + k + 1).
 - **l = 8,** per the LRS draft's footnote (BLOOM's l = 16 conflicts with l d~ <= d).
-- **No commitment compression** (BLOOM's 13.1 KB applies LNP22 App. A; deferred). Sizes match the
-  uncompressed formula of BLOOM.pdf Sec. 6 minus about 1 bit per Gaussian coefficient, because z1, z2, z3 are
-  Golomb-Rice coded instead of the "2.57 + ceil(log s)" bound.
-- **Ring digest.** The ring is bound into the transcript through a digest the caller computes once per ring
-  (hashing 512 MB per signature at N = 2^21 would dominate everything else).
-
-## PQ Spark transaction proof
-
-`include/pqspark/tx.h` and `src/pqspark.cpp` implement the transaction proof of the PQ Spark design on top of this
-library's kernels: one BLOOM/LNP22 proof for all inputs (membership in a set of 2^15 coins with 12-polynomial
-columns, rounded Module-LWR nullifier with committed c*), all outputs and the balance, at the per-shape modulus
-q = p q2 just below 2^32, 2^34, 2^36 or 2^37. It covers 0 to 8 inputs and 1 to 16 outputs.
-
-```sh
-ctest --test-dir build                       # test_pqspark: mint, 1-2, 2-2, 3-1 over two sets, tampering
-./build/test_pqspark big                     # also 8 inputs, 16 outputs
-./build/bench_pqspark 10 1 "0-1 1-2 2-2 4-2 8-2" 0   # runs, fold threads, shapes, one set per input (0/1)
-```
-
-Implemented from the spec: coin map and coin matrices, H_c, nullifier with its 11 remainder bits, set padding and
-digest, statement encoding, SHAKE256 Fiat-Shamir with one oracle per round and exact sampling (the challenge c
-uses the exact integer norm test; its first test vector matches the project's pqspark_ref.py), the sign in the
-Ajtai part with its own response z_b, signed range checks, one joint bimodal rejection step over (z1, z_b, z_e),
-the restart on a large range-proof shift, A2 = [A2' | I], c* in the first message, and one challenge per recursion
-level for all inputs.
-
-Where it departs from the spec, or fills something the spec leaves open:
-
-- **Recursion mod p at every level.** As in the ring signature above, w_j is committed as values mod p and every
-  membership check is multiplied by q2. The spec words the deeper levels as plain Z_q equations. Level challenges
-  and the membership batching weights are drawn uniform mod q, as specified, and reduced mod p.
-- **z2 has its own rejection step.** The spec's joint step (soundness document, Lemma Z) covers z1, z_b and z_e
-  and does not say how z2 = y2 + c s2 is rejected. Here s2 is fresh and ternary each attempt and z2 gets a
-  bimodal step of its own, as in the ring signature. Expected attempts are then 4.67, not 3.3 (measured 4.89 over
-  300 mint proofs).
-- **No commitment compression** (LNP22 App. A). Sizes are the uncompressed ones and match the project's size
-  model to within 1 KB at the small shapes (mint 18.7 KB, 1-2 34.5 KB, 2-2 44.8 KB, 8-2 111.0 KB, 8-16 147.2 KB).
-- **Proof bytes** follow this file's own layout (fixed-width coefficients, Golomb-Rice responses, canonical
-  padding); the spec leaves the layout open. Matrix labels ("A_s", ..., "A1", "A2", "B") are this file's choice.
+- **Commitment compression** (LNP22 App. A, Fig. 18) with the project's per-shape (n_cm, m2, D, gamma). The prover
+  sends the high part of t_A, hashes the high part w1 of w, and replaces the last n_cm polynomials of z2 by a hint.
+  The verifier recomputes w1 and the vector u that stands in for the missing response, and bounds ||(z21, u)||
+  by B of LNP22 Thm A.2. The hint is 0 for 74% to 94% of coefficients and otherwise almost always 1 or -1.
+- **Proof bytes** have one valid encoding and a fixed length per shape. The layout is documented at the top of
+  `tools/pqspark_proof_ref.py`, an independent Python decoder that `ctest` runs on the vectors in `tests/vectors`.
+  Fields are the Fiat-Shamir messages in order, each byte aligned and hashed exactly as it stands in the proof;
+  responses are Golomb-Rice coded with a capped quotient; zero bits pad the proof to the length in the table
+  (the mean plus ten standard deviations of the coded part; the prover restarts if a proof does not fit, which
+  did not happen in 500 measured proofs). The spec still leaves the layout open, so this is a proposal for it.
+- **One generated table.** `tools/gen_pqspark_shapes.py` writes `src/pqspark_shapes.inc` and
+  `tools/pqspark_shapes.json` from the size model's output: dimensions, (D, gamma), code parameters, squared norm
+  bounds as integers and proof lengths. The verifier uses no floating point.
+- Sizes: mint 15.6 KB, 1-2 31.3 KB, 2-2 41.6 KB, 4-2 63.9 KB, 8-2 107.2 KB, 8-16 143.5 KB, each including 0.1 to
+  0.2 KB of padding. Matrix labels ("A_s", ..., "A1", "A2", "B") are this file's choice.
 - **Four garbage polynomials** through the trace trick (LNP22 Sec. 4.4) for the 8 batching rows, so the proof has
-  11 n + 9 BDLOP rows; n_cm and m2 per shape come from the size model's table (`src/pqspark_shapes.inc`).
+  11 n + 9 BDLOP rows.
 - **Inputs on the same anonymity set share one fold**, which the shared level challenges allow. A transaction
   whose inputs all spend from one set pays for one pass over that set.
 - **Not implemented:** the KEM, addresses, the payload and tx_digest, consensus rules. The prover checks its

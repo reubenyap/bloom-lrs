@@ -3,7 +3,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
+#include <sstream>
 #include <stdexcept>
+#include <string>
 
 #include "bloom/shake.h"
 #include "pqspark/tx.h"
@@ -77,8 +81,16 @@ static std::vector<uint8_t> prove_checked(const Tx& t, uint8_t r, unsigned* atte
     return proof;
 }
 
+static std::vector<uint8_t> read_file(const std::string& p) {
+    std::ifstream f(p, std::ios::binary);
+    CHECK(f.good());
+    return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+}
+
 int main(int argc, char** argv) {
-    const bool big = argc > 1; // also the largest shape
+    const std::string mode = argc > 1 ? argv[1] : "";
+    const bool big = mode == "big"; // also the largest shape
+    const std::string vdir = PQSPARK_VECTOR_DIR;
     { // encoding-layer vectors from pqspark_ref.py (seeded with Python's random.Random(7), reproduced here as constants)
         const uint8_t xe[] = {'x', '_', 't', 'x'};
         const auto c = detail::fs_challenge_c(1, xe, {{'M', '1'}});
@@ -98,6 +110,9 @@ int main(int argc, char** argv) {
         const auto proof = prove_checked(t, 1, &att);
         CHECK(verify(t.st, proof));
         std::printf("mint: %zu bytes, %u attempts\n", proof.size(), att);
+        CHECK(detail::well_formed(0, 1, proof));
+        if (mode == "write-vectors") std::ofstream(vdir + "/mint.bin", std::ios::binary).write((const char*)proof.data(), std::streamsize(proof.size()));
+        CHECK(verify(t.st, read_file(vdir + "/mint.bin"))); // a proof made by an earlier build still verifies
         Tx bad = t;
         bad.st.a_abs = 4243;
         CHECK(!verify(bad.st, proof));
@@ -109,6 +124,33 @@ int main(int argc, char** argv) {
         const auto proof = prove_checked(t, 2, &att);
         CHECK(verify(t.st, proof));
         std::printf("1-2: %zu bytes, %u attempts\n", proof.size(), att);
+        if (mode == "write-vectors") std::ofstream(vdir + "/1-2.bin", std::ios::binary).write((const char*)proof.data(), std::streamsize(proof.size()));
+        const auto vec = read_file(vdir + "/1-2.bin");
+        CHECK(verify(t.st, vec));
+        { // a valid encoding of a wrong value passes the parser and fails the proof
+            auto p2 = vec;
+            p2[2000] ^= 1;
+            CHECK(detail::well_formed(1, 2, p2) && !verify(t.st, p2));
+        }
+        // One encoding per value: each variant breaks one layout rule and must fail in the parser
+        // (tests/vectors/noncanonical.txt, written by tools/pqspark_proof_ref.py).
+        std::ifstream nc(vdir + "/noncanonical.txt");
+        CHECK(nc.good());
+        unsigned variants = 0;
+        for (std::string line; std::getline(nc, line);) {
+            if (line.empty() || line[0] == '#') continue;
+            std::istringstream ls(line);
+            std::string name, hex;
+            std::size_t off;
+            ls >> name >> off >> hex;
+            auto p2 = read_file(vdir + "/" + name + ".bin");
+            for (std::size_t i = 0; i < hex.size() / 2; i++) p2.at(off + i) = uint8_t(std::stoul(hex.substr(2 * i, 2), nullptr, 16));
+            const bool mint = name == "mint";
+            CHECK(!detail::well_formed(mint ? 0 : 1, mint ? 1 : 2, p2));
+            variants++;
+        }
+        CHECK(variants >= 14);
+        std::printf("%u non-canonical encodings rejected\n", variants);
 
         // Every statement field is bound.
         { Tx b = t; b.st.nfs[0][3] = uint8_t((b.st.nfs[0][3] + 1) % 43); CHECK(!verify(b.st, proof)); }

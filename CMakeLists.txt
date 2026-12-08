@@ -23,7 +23,12 @@ add_test(NAME lrs COMMAND test_lrs)
 
 add_executable(test_pqspark tests/test_pqspark.cpp)
 target_link_libraries(test_pqspark bloom_lrs)
+target_compile_definitions(test_pqspark PRIVATE PQSPARK_VECTOR_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors")
 add_test(NAME pqspark COMMAND test_pqspark)
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND) # independent decoder of the proof layout, on the same vectors
+  add_test(NAME pqspark_layout_ref COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/pqspark_proof_ref.py)
+endif()
 
 add_executable(bench_kernels bench/bench_kernels.cpp)
 target_link_libraries(bench_kernels bloom_lrs)

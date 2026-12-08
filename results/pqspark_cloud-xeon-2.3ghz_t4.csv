@@ -1,27 +1,27 @@
 name,param,runs,median_us,p90_us,mean_us
-build_set,N=32768 (H_c and digest for every coin),1,385381.0,385381.0,385381.0
-expand_keys,in=0 out=1 sets=0 threads=4,1,4589.0,4589.0,4589.0
-tx_prove,in=0 out=1 sets=0 threads=4,10,18575.9,75790.9,29434.8
-tx_prove_per_attempt,in=0 out=1 sets=0 threads=4,10,6009.9,6197.1,5988.5
-tx_verify,in=0 out=1 sets=0 threads=4,10,4251.3,4632.8,4282.7
-size,in=0 out=1 sets=0 threads=4,proof_bytes=18703 mean_attempts=5.00
-expand_keys,in=1 out=2 sets=1 threads=4,1,13265.0,13265.0,13265.0
-tx_prove,in=1 out=2 sets=1 threads=4,10,102225.7,154947.7,90139.8
-tx_prove_per_attempt,in=1 out=2 sets=1 threads=4,10,31823.0,35269.7,31829.2
-tx_verify,in=1 out=2 sets=1 threads=4,10,27422.3,34052.5,27220.0
-size,in=1 out=2 sets=1 threads=4,proof_bytes=34520 mean_attempts=2.90
-expand_keys,in=2 out=2 sets=1 threads=4,1,21483.2,21483.2,21483.2
-tx_prove,in=2 out=2 sets=1 threads=4,10,219363.5,376376.4,165984.6
-tx_prove_per_attempt,in=2 out=2 sets=1 threads=4,10,43872.7,46016.8,43793.5
-tx_verify,in=2 out=2 sets=1 threads=4,10,35796.3,47178.7,37024.6
-size,in=2 out=2 sets=1 threads=4,proof_bytes=44769 mean_attempts=3.80
-expand_keys,in=4 out=2 sets=1 threads=4,1,35511.0,35511.0,35511.0
-tx_prove,in=4 out=2 sets=1 threads=4,10,398544.1,838547.0,412054.8
-tx_prove_per_attempt,in=4 out=2 sets=1 threads=4,10,67224.5,69886.2,66841.1
-tx_verify,in=4 out=2 sets=1 threads=4,10,52190.4,63055.2,53001.9
-size,in=4 out=2 sets=1 threads=4,proof_bytes=67348 mean_attempts=6.20
-expand_keys,in=8 out=2 sets=1 threads=4,1,77448.1,77448.1,77448.1
-tx_prove,in=8 out=2 sets=1 threads=4,10,236667.7,829160.9,258457.8
-tx_prove_per_attempt,in=8 out=2 sets=1 threads=4,10,117524.6,120675.5,116838.7
-tx_verify,in=8 out=2 sets=1 threads=4,10,90208.6,93087.1,89602.5
-size,in=8 out=2 sets=1 threads=4,proof_bytes=110980 mean_attempts=2.20
+build_set,N=32768 (H_c and digest for every coin),1,399980.4,399980.4,399980.4
+expand_keys,in=0 out=1 sets=0 threads=4,1,4789.9,4789.9,4789.9
+tx_prove,in=0 out=1 sets=0 threads=4,20,28504.9,90342.0,38963.5
+tx_prove_per_attempt,in=0 out=1 sets=0 threads=4,20,7096.0,8787.0,7265.7
+tx_verify,in=0 out=1 sets=0 threads=4,20,4373.3,6285.7,4909.4
+size,in=0 out=1 sets=0 threads=4,proof_bytes=15625 unpadded_mean=15536 unpadded_sd=7.3 unpadded_max=15550 mean_attempts=5.35 rej_len=0 rej_norm=0 hint_0=0.7987 hint_1=0.2013 hint_2=0.0000 hint_3plus=0.000000
+expand_keys,in=1 out=2 sets=1 threads=4,1,20700.4,20700.4,20700.4
+tx_prove,in=1 out=2 sets=1 threads=4,20,135393.1,568209.1,166748.0
+tx_prove_per_attempt,in=1 out=2 sets=1 threads=4,20,34952.4,37137.3,35274.8
+tx_verify,in=1 out=2 sets=1 threads=4,20,28458.5,31519.0,28353.2
+size,in=1 out=2 sets=1 threads=4,proof_bytes=31265 unpadded_mean=31127 unpadded_sd=7.8 unpadded_max=31140 mean_attempts=4.80 rej_len=0 rej_norm=0 hint_0=0.7423 hint_1=0.2575 hint_2=0.0002 hint_3plus=0.000000
+expand_keys,in=2 out=2 sets=1 threads=4,1,24774.0,24774.0,24774.0
+tx_prove,in=2 out=2 sets=1 threads=4,20,242978.2,518399.3,274824.0
+tx_prove_per_attempt,in=2 out=2 sets=1 threads=4,20,50747.1,57599.9,51374.4
+tx_verify,in=2 out=2 sets=1 threads=4,20,39786.3,62617.3,43942.5
+size,in=2 out=2 sets=1 threads=4,proof_bytes=41593 unpadded_mean=41416 unpadded_sd=12.5 unpadded_max=41445 mean_attempts=5.35 rej_len=0 rej_norm=0 hint_0=0.8535 hint_1=0.1465 hint_2=0.0000 hint_3plus=0.000000
+expand_keys,in=4 out=2 sets=1 threads=4,1,42317.0,42317.0,42317.0
+tx_prove,in=4 out=2 sets=1 threads=4,20,241331.3,829960.7,385181.4
+tx_prove_per_attempt,in=4 out=2 sets=1 threads=4,20,79168.8,83846.0,79258.0
+tx_verify,in=4 out=2 sets=1 threads=4,20,58976.8,79812.2,62241.8
+size,in=4 out=2 sets=1 threads=4,proof_bytes=63947 unpadded_mean=63783 unpadded_sd=13.9 unpadded_max=63807 mean_attempts=4.80 rej_len=0 rej_norm=0 hint_0=0.9100 hint_1=0.0900 hint_2=0.0000 hint_3plus=0.000000
+expand_keys,in=8 out=2 sets=1 threads=4,1,83280.5,83280.5,83280.5
+tx_prove,in=8 out=2 sets=1 threads=4,20,657514.7,1327301.3,693546.6
+tx_prove_per_attempt,in=8 out=2 sets=1 threads=4,20,134638.9,154100.5,136257.4
+tx_verify,in=8 out=2 sets=1 threads=4,20,96714.7,130180.4,101223.2
+size,in=8 out=2 sets=1 threads=4,proof_bytes=107178 unpadded_mean=106959 unpadded_sd=14.1 unpadded_max=106983 mean_attempts=5.10 rej_len=0 rej_norm=0 hint_0=0.9417 hint_1=0.0583 hint_2=0.0000 hint_3plus=0.000000

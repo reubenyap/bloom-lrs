@@ -4,6 +4,7 @@
 // inputs on the same set share its fold). Key expansion per shape is timed apart, since a node caches it.
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -88,12 +89,16 @@ int main(int argc, char** argv) {
         st.a_abs = uint64_t(a < 0 ? -a : a);
         std::vector<double> tp, tv, pa;
         std::vector<uint8_t> proof;
-        double att = 0;
+        double att = 0, un = 0, un2 = 0, unmax = 0;
+        uint64_t hh[4] = {}, rl = 0, rn = 0;
         for (int r = 0; r < runs; r++) {
             ProveStats ps;
             tp.push_back(time_us([&] { proof = prove(st, w, Hash{uint8_t(r), uint8_t(r >> 8), 1}, &ps); }));
             pa.push_back(tp.back() / ps.attempts);
             att += ps.attempts;
+            un += double(ps.unpadded); un2 += double(ps.unpadded) * double(ps.unpadded); unmax = std::max(unmax, double(ps.unpadded));
+            for (int i = 0; i < 4; i++) hh[i] += ps.hint_abs[i];
+            rl += ps.rej_len; rn += ps.rej_norm;
             bool ok = false;
             tv.push_back(time_us([&] { ok = verify(st, proof); }));
             if (!ok) { std::fprintf(stderr, "verification failed at %s\n", param); return 1; }
@@ -101,6 +106,10 @@ int main(int argc, char** argv) {
         report("tx_prove", param, tp);
         report("tx_prove_per_attempt", param, pa);
         report("tx_verify", param, tv);
-        std::printf("size,%s,proof_bytes=%zu mean_attempts=%.2f\n", param, proof.size(), att / runs);
+        const double hs = double(hh[0] + hh[1] + hh[2] + hh[3]), mu = un / runs;
+        std::printf("size,%s,proof_bytes=%zu unpadded_mean=%.0f unpadded_sd=%.1f unpadded_max=%.0f mean_attempts=%.2f rej_len=%llu rej_norm=%llu "
+                    "hint_0=%.4f hint_1=%.4f hint_2=%.4f hint_3plus=%.6f\n",
+                    param, proof.size(), mu, std::sqrt(std::max(0.0, un2 / runs - mu * mu)), unmax, att / runs, (unsigned long long)rl,
+                    (unsigned long long)rn, hh[0] / hs, hh[1] / hs, hh[2] / hs, hh[3] / hs);
     }
 }

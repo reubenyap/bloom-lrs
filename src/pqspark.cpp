@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 
@@ -32,7 +33,16 @@ constexpr uint64_t Q2S[4] = {65629, 262261, 1044149, 2100277};
 constexpr double ETA = 140, GAMMA1 = 1.2, GAMMAB = 1.2, GAMMA2 = 1.2, GAMMAE = 1.0, TBOUND = 1.64;
 constexpr int KAPPA = 8;
 constexpr uint16_t PROOF_VERSION = 1, PARAM_SET = 1;
-struct ShapeRow { int lvl; std::size_t ncm, m2; };
+constexpr uint64_t RICE_CAP = 15; // largest unary quotient of a Golomb-Rice code word (tools/gen_pqspark_shapes.py)
+struct ShapeRow { // one row of the generated parameter table; every bound the verifier uses is an integer from here
+    int lvl;
+    std::size_t ncm, m2;
+    int D;
+    uint64_t gamma;
+    int t1bits, w1bits, k1, kb, k2, ke, kh;
+    uint64_t B1sq, Bbsq, B2sq, Besq;
+    std::size_t len;
+};
 constexpr ShapeRow SHAPES[9][16] = {
 #include "pqspark_shapes.inc"
 };
@@ -300,7 +310,8 @@ namespace {
 struct Shape {
     std::size_t n, m, beta, m1, ncm, m2, m2a, rows;
     Rq R;
-    double s1, sb, s2, se;
+    ShapeRow P;
+    double s1, sb, s2, se; // standard deviations, used by the prover's sampling only
     // Ajtai vector s1 = (s, nk, per input (delta, r, b, e, u_1..u_K, v), per output (b, r), carries), then the sign.
     std::size_t s() const { return 0; }
     std::size_t nk() const { return 12; }
@@ -331,6 +342,7 @@ Shape make_shape(std::size_t n, std::size_t m) {
     S.m = m;
     S.beta = std::size_t(std::bit_width(2 * (std::max(n, m) + 1) - 1)); // ceil(log2(2 (max(n, m) + 1)))
     S.m1 = S.car() + S.beta;
+    S.P = sr;
     S.ncm = sr.ncm;
     S.m2 = sr.m2;
     S.m2a = S.m2 - S.ncm; // A2 = [A2' | I]; the BDLOP rows act on the first m2a coordinates only
@@ -486,8 +498,10 @@ struct BitWriter {
         nbits++;
     }
     void bits(uint64_t v, int n) { for (int i = 0; i < n; i++) bit((v >> i) & 1); }
+    bool over = false; // a value did not fit its code (the prover restarts)
     void rice(int64_t v, int k) {
         const uint64_t a = uint64_t(v < 0 ? -v : v);
+        if ((a >> k) > RICE_CAP) { over = true; return; }
         for (uint64_t q = a >> k; q; q--) bit(1);
         bit(0);
         bits(a, k);
@@ -510,7 +524,7 @@ struct BitReader {
     uint64_t bits(int n) { uint64_t v = 0; for (int i = 0; i < n; i++) v |= uint64_t(bit()) << i; return v; }
     int64_t rice(int k) {
         uint64_t q = 0;
-        while (ok && bit()) if (++q > 48) { ok = false; return 0; }
+        while (ok && bit()) if (++q > RICE_CAP) { ok = false; return 0; }
         const int64_t a = int64_t((q << k) | bits(k));
         return a && bit() ? -a : a;
     }
@@ -520,15 +534,30 @@ struct BitReader {
         return v;
     }
     std::vector<int64_t> rice_vec(std::size_t n, int k) { std::vector<int64_t> v(n); for (auto& x : v) x = rice(k); return v; }
+    // End of a message: padding bits up to the byte boundary must be zero. Returns the message's bytes.
+    Bytes end_msg(std::size_t& from) {
+        while (pos % 8) if (bit()) ok = false;
+        Bytes b;
+        if (ok) b.raw(in.subspan(from, pos / 8 - from));
+        from = pos / 8;
+        return b;
+    }
 };
 
-int rice_k(double s) { return int(std::floor(std::log2(s))); }
-double norm2(const std::vector<int64_t>& v) { double s = 0; for (auto x : v) s += double(x) * x; return s; }
+using u128 = unsigned __int128;
+u128 norm2(const std::vector<int64_t>& v) { u128 s = 0; for (auto x : v) s += u128(uint64_t(x < 0 ? -x : x)) * uint64_t(x < 0 ? -x : x); return s; }
+// A message of fixed-width polynomials. A message's bytes in the proof are the bytes Fiat-Shamir hashes.
+Bytes pack(const std::vector<Poly>& v, int w) { BitWriter bw; bw.polys(v, w); return std::move(bw.out); }
 
-Bytes enc_polys(const Rq& R, const std::vector<Poly>& v) { // hash form of a commitment message
-    Bytes b;
-    for (auto& p : v) for (auto c : p) b.le(c, (R.bits + 7) / 8);
-    return b;
+// ---------- commitment compression (LNP22 App. A, Fig. 17) ----------
+
+uint64_t power2round(uint64_t r, int Dd) { return (r + (uint64_t(1) << (Dd - 1)) - 1) >> Dd; } // r = r1 2^D + r0, r0 in (-2^(D-1), 2^(D-1)]
+struct Dec { uint64_t hi; int64_t lo; };
+Dec decompose(uint64_t r, uint64_t q, uint64_t g) { // r = hi g + lo, lo in (-g/2, g/2], hi in [0, (q-1)/g)
+    int64_t lo = int64_t(r % g);
+    if (uint64_t(lo) > g / 2) lo -= int64_t(g);
+    if (r - uint64_t(lo) == q - 1) return {0, lo - 1}; // the top cell wraps to 0
+    return {(r - uint64_t(lo)) / g, lo};
 }
 
 // ---------- the statement set S_tx after batching ----------
@@ -924,11 +953,59 @@ std::vector<Poly> bdlop(const Keys& key, const std::vector<Poly>& x2) { // B x2[
     return out;
 }
 
-Bytes enc_ze(const Shape& S, const std::vector<int64_t>& ze) { BitWriter bw; bw.rice_vec(ze, rice_k(S.se)); return std::move(bw.out); }
-
 template <class T> void append(std::vector<T>& a, const std::vector<T>& b) { a.insert(a.end(), b.begin(), b.end()); }
 
+// The proof's fields as parsed. Every field has one valid encoding, and a message's bytes are hashed as they
+// stand in the proof (msgs), so there is no second serialisation.
+struct Parsed {
+    std::vector<Poly> tA1, tc, tw, tye, tg, h, tv;
+    std::vector<int64_t> ze, z1m, zb, z21, hint;
+    std::array<int8_t, D> c{};
+    std::vector<Bytes> msgs;
+    Bytes tvb;
+};
+
+std::optional<Parsed> parse(const Shape& S, std::span<const uint8_t> proof) {
+    const ShapeRow& P = S.P;
+    const Rq& R = S.R;
+    const int L = R.bits;
+    const std::size_t n = S.n;
+    if (proof.size() != P.len) return std::nullopt;
+    BitReader br{proof};
+    Parsed X;
+    std::size_t from = 0;
+    X.tA1.resize(S.ncm);
+    for (auto& p : X.tA1) for (auto& c : p) { c = br.bits(P.t1bits); if (c > power2round(R.q - 1, P.D)) br.ok = false; }
+    X.tc = br.polys(8 * n, L, R.q);
+    X.msgs.push_back(br.end_msg(from));
+    for (std::size_t j = 0; j + 1 < K; j++) { append(X.tw, br.polys(n, L, R.q)); X.msgs.push_back(br.end_msg(from)); }
+    append(X.tw, br.polys(n, L, R.q));
+    X.tye = br.polys(NY, L, R.q);
+    X.msgs.push_back(br.end_msg(from));
+    X.ze = br.rice_vec(RP, P.ke);
+    X.tg = br.polys(NG, L, R.q);
+    X.msgs.push_back(br.end_msg(from));
+    X.h.assign(NG, Poly{});
+    for (auto& p : X.h) for (std::size_t t = 0; t < D; t++) if (t != 0 && t != D / 2) { p[t] = br.bits(L); if (p[t] >= R.q) br.ok = false; }
+    X.msgs.push_back(br.end_msg(from));
+    X.tv = br.polys(2, L, R.q);
+    X.tvb = br.end_msg(from);
+    for (std::size_t i = 0; i < D / 2; i++) { const uint64_t v = br.bits(5); if (v > 2 * KAPPA) br.ok = false; X.c[i] = int8_t(int(v) - KAPPA); }
+    for (std::size_t i = 1; i < D / 2; i++) X.c[D - i] = int8_t(-X.c[i]);
+    X.z1m = br.rice_vec(S.m1 * D, P.k1);
+    X.zb = br.rice_vec(D, P.kb);
+    X.z21 = br.rice_vec(S.m2a * D, P.k2);
+    X.hint = br.rice_vec(S.ncm * D, P.kh);
+    if (!br.ok) return std::nullopt;
+    while (br.pos < proof.size() * 8) if (br.bit()) return std::nullopt; // zero padding up to the fixed length
+    return X;
+}
+
 } // namespace
+
+bool detail::well_formed(std::size_t n_in, std::size_t n_out, std::span<const uint8_t> proof) {
+    return n_in <= MAX_IN && n_out >= 1 && n_out <= MAX_OUT && parse(keys_for(n_in, n_out).S, proof).has_value();
+}
 
 std::vector<uint8_t> prove(const TxStatement& st, const TxWitness& w, const Hash& rnd, ProveStats* stats) {
     if (!statement_ok(st) || w.ins.size() != st.sets.size() || w.outs.size() != st.outs.size())
@@ -999,7 +1076,9 @@ std::vector<uint8_t> prove(const TxStatement& st, const TxWitness& w, const Hash
     Ctx C(key, st);
     Transcript base;
     base.xenc = enc_statement(S, st);
-    const int rk1 = rice_k(S.s1), rkb = rice_k(S.sb), rk2 = rice_k(S.s2), rke = rice_k(S.se);
+    const ShapeRow& P = S.P;
+    const int L = R.bits;
+    const uint64_t mh = (R.q - 1) / P.gamma; // number of high parts of w
     const double M3 = std::exp(0.5 * (1 / (GAMMA1 * GAMMA1) + 1 / (GAMMAB * GAMMAB) + 1 / (GAMMAE * GAMMAE)));
     const double M2 = std::exp(1 / (2 * GAMMA2 * GAMMA2));
 
@@ -1027,10 +1106,18 @@ std::vector<uint8_t> prove(const TxStatement& st, const TxWitness& w, const Hash
                 for (std::size_t c = 0; c < D; c++) mp[c] = R.mul(b, col[i][(4 + t) * D + c]);
                 tc.push_back(R.padd(Bs2[S.row_c(i, t)], mp));
             }
+        // Only the high part t_A1 of t_A = 2^D t_A1 + t_A2 is sent (LNP22 App. A).
+        std::vector<Poly> tA1(S.ncm), tA2(S.ncm);
+        for (std::size_t i = 0; i < S.ncm; i++)
+            for (std::size_t t = 0; t < D; t++) {
+                tA1[i][t] = power2round(tA[i][t], P.D);
+                tA2[i][t] = R.from_i(int64_t(tA[i][t]) - int64_t(tA1[i][t] << P.D));
+            }
         {
-            std::vector<Poly> m1v = tA;
-            append(m1v, tc);
-            tr.msgs.push_back(enc_polys(R, m1v));
+            BitWriter bw;
+            bw.polys(tA1, P.t1bits);
+            bw.polys(tc, L);
+            tr.msgs.push_back(std::move(bw.out));
         }
 
         // ---- recursion (BLOOM Figs. 8-9): one challenge per level for all inputs, one fold per distinct set ----
@@ -1052,7 +1139,7 @@ std::vector<uint8_t> prove(const TxStatement& st, const TxWitness& w, const Hash
                     tw[j * n + i] = twl.back();
                 }
             }
-            if (j + 1 < K) tr.msgs.push_back(enc_polys(R, twl));
+            if (j + 1 < K) tr.msgs.push_back(pack(twl, L));
         }
         C.Tk = std::move(T);
 
@@ -1065,7 +1152,7 @@ std::vector<uint8_t> prove(const TxStatement& st, const TxWitness& w, const Hash
             tye.push_back(R.padd(Bs2[S.row_y(t)], xm[S.row_y(t)]));
         }
         append(twl, tye);
-        tr.msgs.push_back(enc_polys(R, twl));
+        tr.msgs.push_back(pack(twl, L));
         C.draw_R(tr);
         const std::size_t rc = S.m1 * D;
         std::vector<int64_t> ve(RP, 0); // b R e, the signed shift
@@ -1092,9 +1179,11 @@ std::vector<uint8_t> prove(const TxStatement& st, const TxWitness& w, const Hash
             tg.push_back(R.padd(Bs2[S.row_g(j)], g));
         }
         {
-            Bytes mb = enc_ze(S, C.ze);
-            mb.raw(enc_polys(R, tg));
-            tr.msgs.push_back(std::move(mb));
+            BitWriter bw;
+            bw.rice_vec(C.ze, P.ke);
+            bw.polys(tg, L);
+            if (bw.over) { if (stats) stats->rej_norm++; continue; }
+            tr.msgs.push_back(std::move(bw.out));
         }
         C.draw_gamma(tr);
         {
@@ -1107,7 +1196,11 @@ std::vector<uint8_t> prove(const TxStatement& st, const TxWitness& w, const Hash
             for (std::size_t j = 0; j < NG; j++)
                 C.h[j] = R.padd(R.padd(xm[S.row_g(j)], HQ2[j]), R.padd(HL1[j], C.hk0(j)));
         }
-        tr.msgs.push_back(enc_polys(R, C.h));
+        {
+            BitWriter bw; // coefficients 0 and d/2 of each h_j are zero by the trace trick and are not sent
+            for (auto& p : C.h) for (std::size_t t = 0; t < D; t++) if (t != 0 && t != D / 2) bw.bits(p[t], L);
+            tr.msgs.push_back(std::move(bw.out));
+        }
         C.draw_mu(tr);
 
         // ---- quadratic proof (LNP22 Fig. 6): masks, garbage of the batched relation, challenge ----
@@ -1126,11 +1219,18 @@ std::vector<uint8_t> prove(const TxStatement& st, const TxWitness& w, const Hash
         if (stats && stats->check_relations && C.F(x1, xm, one) != Poly{})
             throw std::logic_error("the witness does not satisfy the batched relation");
         const std::vector<Poly> tv = {R.padd(Bs2[S.row_t()], g1), R.padd(g0, By2[S.row_t()])};
-        {
-            std::vector<Poly> mv = wv;
-            append(mv, tv);
-            tr.msgs.push_back(enc_polys(R, mv));
-        }
+        // The challenge is hashed from the high part w1 of w (LNP22 Fig. 18); w1 itself is never sent.
+        std::vector<Poly> w1(S.ncm);
+        std::vector<int64_t> w0(S.ncm * D);
+        for (std::size_t i = 0; i < S.ncm; i++)
+            for (std::size_t t = 0; t < D; t++) {
+                const Dec dc = decompose(wv[i][t], R.q, P.gamma);
+                w1[i][t] = dc.hi;
+                w0[i * D + t] = dc.lo;
+            }
+        const Bytes tvb = pack(tv, L);
+        tr.msgs.push_back(pack(w1, P.w1bits));
+        tr.msgs.back().raw(tvb);
         Xof cx = tr.round(K + 4);
         const std::array<int8_t, D> c = challenge_c(cx);
         const NttPoly ch = R.ntt(challenge_poly(R, c));
@@ -1178,26 +1278,59 @@ std::vector<uint8_t> prove(const TxStatement& st, const TxWitness& w, const Hash
         if (!ok3 || !ok2) continue;
         // The verifier's norm checks hold except with small probability; restart rather than emit a proof that fails.
         const std::vector<int64_t> z1m(z1.begin(), z1.begin() + std::ptrdiff_t(S.m1 * D)), zb(z1.begin() + std::ptrdiff_t(S.m1 * D), z1.end());
-        if (norm2(z1m) > S.s1 * S.s1 * 2 * double(S.m1 * D) || norm2(zb) > 8 * S.sb * S.sb * double(D) ||
-            norm2(z2) > S.s2 * S.s2 * 2 * double(S.m2 * D) || norm2(C.ze) > TBOUND * TBOUND * double(RP) * S.se * S.se) {
+        // Compression of the response: the last n_cm polynomials of z2 become z22 - c t_A2 - w0 and are replaced
+        // by a hint; the verifier recomputes that vector as u and bounds ||(z21, u)|| (LNP22 Thm A.2).
+        std::vector<int64_t> z21(z2.begin(), z2.begin() + std::ptrdiff_t(S.m2a * D)), u(S.ncm * D), hint(S.ncm * D);
+        for (std::size_t i = 0; i < S.ncm; i++) {
+            NttPoly t{};
+            ntt_mul_acc(t, ch, R.ntt(tA2[i]));
+            const Poly ct = R.intt(t);
+            for (std::size_t tt = 0; tt < D; tt++) {
+                const std::size_t k = i * D + tt;
+                u[k] = z2[S.m2a * D + k] - R.centre(ct[tt]) - w0[k];
+                const uint64_t r = R.from_i(int64_t(P.gamma * w1[i][tt]) - u[k]); // = A1 z1 + A2' z21 - c 2^D t_A1
+                int64_t h = int64_t((w1[i][tt] + mh - decompose(r, R.q, P.gamma).hi) % mh);
+                if (uint64_t(h) > mh / 2) h -= int64_t(mh);
+                hint[k] = h;
+            }
+        }
+        std::vector<int64_t> z2u = z21;
+        append(z2u, u);
+        if (stats) for (int64_t h : hint) stats->hint_abs[std::min<int64_t>(3, h < 0 ? -h : h)]++;
+        if (stats && stats->check_relations) { // Lemma C's map: (z21, u) answers the uncompressed equation for 2^D t_A1, gamma w1
+            std::vector<int64_t> zz(z2u.begin(), z2u.end());
+            std::vector<Poly> lhs = ajtai(key, polys_of(R, z1), polys_of(R, zz));
+            for (std::size_t i = 0; i < S.ncm; i++) {
+                Poly t1;
+                for (std::size_t t = 0; t < D; t++) t1[t] = (tA1[i][t] << P.D) % R.q;
+                NttPoly a{};
+                ntt_mul_acc(a, ch, R.ntt(t1));
+                const Poly ct = R.intt(a);
+                for (std::size_t t = 0; t < D; t++)
+                    if (lhs[i][t] != R.add(R.mul(P.gamma % R.q, w1[i][t]), ct[t])) throw std::logic_error("compressed response does not map to an uncompressed one");
+            }
+        }
+        // The verifier's norm checks hold except with small probability; restart rather than emit a proof that fails.
+        if (norm2(z1m) > P.B1sq || norm2(zb) > P.Bbsq || norm2(z2u) > P.B2sq || norm2(C.ze) > P.Besq) {
             if (stats) stats->rej_norm++;
             continue;
         }
 
+        // ---- proof bytes: the messages in order, t and its mask, c, the responses, zero padding to the fixed length ----
+        Bytes out;
+        for (std::size_t i = 0; i + 1 < tr.msgs.size(); i++) out.raw(tr.msgs[i]);
+        out.raw(tvb);
         BitWriter bw;
-        bw.polys(tA, R.bits);
-        bw.polys(tc, R.bits);
-        bw.polys(tw, R.bits);
-        bw.polys(tye, R.bits);
-        bw.rice_vec(C.ze, rke);
-        bw.polys(tg, R.bits);
-        for (auto& p : C.h) for (std::size_t t = 0; t < D; t++) if (t != 0 && t != D / 2) bw.bits(p[t], R.bits);
-        bw.polys(tv, R.bits);
         for (std::size_t i = 0; i < D / 2; i++) bw.bits(uint64_t(c[i] + KAPPA), 5);
-        bw.rice_vec(z1m, rk1);
-        bw.rice_vec(zb, rkb);
-        bw.rice_vec(z2, rk2);
-        return std::move(bw.out);
+        bw.rice_vec(z1m, P.k1);
+        bw.rice_vec(zb, P.kb);
+        bw.rice_vec(z21, P.k2);
+        bw.rice_vec(hint, P.kh);
+        out.raw(bw.out);
+        if (bw.over || out.size() > P.len) { if (stats) stats->rej_len++; continue; } // does not fit the fixed length
+        if (stats) stats->unpadded = out.size();
+        out.resize(P.len, 0);
+        return out;
     }
 }
 
@@ -1209,56 +1342,29 @@ bool verify(const TxStatement& st, std::span<const uint8_t> proof) {
     const Rq& R = S.R;
     Ctx C(key, st);
 
-    BitReader br{proof};
-    const std::vector<Poly> tA = br.polys(S.ncm, R.bits, R.q), tc = br.polys(8 * n, R.bits, R.q), tw = br.polys(K * n, R.bits, R.q),
-                            tye = br.polys(NY, R.bits, R.q);
-    C.ze = br.rice_vec(RP, rice_k(S.se));
-    const std::vector<Poly> tg = br.polys(NG, R.bits, R.q);
-    C.h.assign(NG, Poly{});
-    for (auto& p : C.h) for (std::size_t t = 0; t < D; t++) if (t != 0 && t != D / 2) { p[t] = br.bits(R.bits); if (p[t] >= R.q) br.ok = false; }
-    const std::vector<Poly> tv = br.polys(2, R.bits, R.q);
-    std::array<int8_t, D> c{};
-    for (std::size_t i = 0; i < D / 2; i++) { const uint64_t v = br.bits(5); if (v > 2 * KAPPA) br.ok = false; c[i] = int8_t(int(v) - KAPPA); }
-    for (std::size_t i = 1; i < D / 2; i++) c[D - i] = int8_t(-c[i]);
-    const std::vector<int64_t> z1m = br.rice_vec(S.m1 * D, rice_k(S.s1)), zb = br.rice_vec(D, rice_k(S.sb)),
-                               z2 = br.rice_vec(S.m2 * D, rice_k(S.s2));
-    if (!br.ok || (br.pos + 7) / 8 != proof.size()) return false;
-    while (br.pos % 8) if (br.bit()) return false; // canonical padding
-
-    if (norm2(z1m) > S.s1 * S.s1 * 2 * double(S.m1 * D)) return false;
-    if (norm2(zb) > 8 * S.sb * S.sb * double(D)) return false; // B_b = 2 sigma_b sqrt(2 d)
-    if (norm2(z2) > S.s2 * S.s2 * 2 * double(S.m2 * D)) return false;
-    if (norm2(C.ze) > TBOUND * TBOUND * double(RP) * S.se * S.se) return false;
-
+    const ShapeRow& P = S.P;
+    const std::optional<Parsed> parsed = parse(S, proof);
+    if (!parsed) return false;
+    const Parsed& X = *parsed;
+    const auto& [tA1, tc, tw, tye, tg, hh, tv, zev, z1m, zb, z21, hint, c, pmsgs, tvb] = X;
+    C.ze = zev;
+    C.h = hh;
     Transcript tr;
     tr.xenc = enc_statement(S, st);
-    {
-        std::vector<Poly> m1v = tA;
-        append(m1v, tc);
-        tr.msgs.push_back(enc_polys(R, m1v));
-    }
+    tr.msgs = pmsgs;
+
+    if (norm2(z1m) > P.B1sq || norm2(zb) > P.Bbsq || norm2(C.ze) > P.Besq) return false; // B_b = 2 sigma_b sqrt(2 d)
+
     std::vector<std::vector<uint16_t>> T(C.uniq.size());
-    std::vector<Poly> twl;
-    for (std::size_t j = 0; j < K; j++) {
-        twl.assign(tw.begin() + std::ptrdiff_t(j * n), tw.begin() + std::ptrdiff_t((j + 1) * n));
+    for (std::size_t j = 0; j < K; j++)
         if (n) {
-            C.phi.push_back(C.draw_phi(tr, j + 1));
+            C.phi.push_back(C.draw_phi(tr, j + 1)); // round j + 1 reads the first j + 1 messages only
             for (std::size_t u = 0; u < T.size(); u++)
                 T[u] = j == 0 ? bloom::fold_step(C.phi[0], C.uniq[u]->cols, COL * D) : bloom::fold_step(C.phi[j], T[u], D);
         }
-        if (j + 1 < K) tr.msgs.push_back(enc_polys(R, twl));
-    }
     C.Tk = std::move(T);
-    append(twl, tye);
-    tr.msgs.push_back(enc_polys(R, twl));
     C.draw_R(tr);
-    {
-        Bytes mb = enc_ze(S, C.ze);
-        mb.raw(enc_polys(R, tg));
-        tr.msgs.push_back(std::move(mb));
-    }
     C.draw_gamma(tr);
-    tr.msgs.push_back(enc_polys(R, C.h));
     C.draw_mu(tr);
     const Poly cp = challenge_poly(R, c);
     const NttPoly ch = R.ntt(cp);
@@ -1266,6 +1372,8 @@ bool verify(const TxStatement& st, std::span<const uint8_t> proof) {
     // Masked openings of the BDLOP messages: c t_i - b_i z2 = c m_i - b_i y2.
     std::vector<int64_t> z1 = z1m;
     z1.insert(z1.end(), zb.begin(), zb.end());
+    std::vector<int64_t> z2 = z21;
+    z2.resize(S.m2 * D, 0); // the last n_cm polynomials are not sent
     const std::vector<Poly> Z1 = polys_of(R, z1), Z2 = polys_of(R, z2);
     const std::vector<Poly> Bz2 = bdlop(key, Z2);
     auto open = [&](std::size_t row, const Poly& t) {
@@ -1281,14 +1389,26 @@ bool verify(const TxStatement& st, std::span<const uint8_t> proof) {
     const Poly f = open(S.row_t(), tv[0]);
     if (R.psub(C.F(Z1, zm, cp), f) != tv[1]) return false;
 
-    std::vector<Poly> wv = ajtai(key, Z1, Z2);
+    // Compressed Ajtai check (LNP22 Fig. 18): r = A1 z1 + A2' z21 - c 2^D t_A1, w1 = UseGHint(h, r),
+    // u = gamma w1 - r, and (z21, u) must be short. u stands in for the response that was not sent (Lemma C).
+    const uint64_t mh = (R.q - 1) / P.gamma;
+    std::vector<Poly> w1 = ajtai(key, Z1, Z2);
+    std::vector<int64_t> z2u = z21;
     for (std::size_t i = 0; i < S.ncm; i++) {
+        Poly t1;
+        for (std::size_t t = 0; t < D; t++) t1[t] = (tA1[i][t] << P.D) % R.q;
         NttPoly a{};
-        ntt_mul_acc(a, ch, R.ntt(tA[i]));
-        wv[i] = R.psub(wv[i], R.intt(a));
+        ntt_mul_acc(a, ch, R.ntt(t1));
+        const Poly r = R.psub(w1[i], R.intt(a));
+        for (std::size_t t = 0; t < D; t++) {
+            const int64_t h = hint[i * D + t];
+            w1[i][t] = uint64_t(int64_t(decompose(r[t], R.q, P.gamma).hi) + h + int64_t(mh)) % mh;
+            z2u.push_back(R.centre(R.from_i(int64_t(P.gamma * w1[i][t]) - int64_t(r[t]))));
+        }
     }
-    append(wv, tv);
-    tr.msgs.push_back(enc_polys(R, wv));
+    if (norm2(z2u) > P.B2sq) return false;
+    tr.msgs.push_back(pack(w1, P.w1bits));
+    tr.msgs.back().raw(tvb);
     Xof cx = tr.round(K + 4);
     return challenge_c(cx) == c;
 }
