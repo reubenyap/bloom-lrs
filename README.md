@@ -37,23 +37,28 @@ Fiat-Shamir transcript order (SHAKE128 hash chain, each item absorbed once):
 
 1. statement: parameters, setup seed, ring digest, tag u = B s mod p, message
 2. tA (Ajtai part: b s, b u_i, b v_{k+1}), t_b (sign b), t_y (range-proof mask, 4 polys) -> R in Bin_1^{256 x (m1 d + 1)}
-3. z3 = y3 + R (b s1, b) after bimodal rejection -> recursion challenges phi_1
+3. z3 = y3 + R (b s1, b) (its rejection test comes at the end, jointly with z1) -> recursion challenges phi_1
 4. for each level j: t_j (commits b w_j) -> phi_{j+1}  (BLOOM Figs. 8-9)
 5. t_g (4 garbage polys) -> Type-2 batching challenges (8 rows)
 6. h_1..h_4 (trace trick, LNP22 Sec. 4.4) -> mu (Type-1 batching)
 7. w, t, v (LNP22 Fig. 6 quadratic proof) -> challenge c
-8. z1 = y1 + c b s1, z2 = y2 + c s2, both with bimodal rejection (BLOOM Fig. 3)
+8. z1 = y1 + c b s1, z2 = y2 + c s2, with bimodal rejection (BLOOM Fig. 3): one joint test on (z1, z3), which share
+   the sign b, then one on z2
 
-On any rejection the prover restarts with a fresh sign b, as the bimodal analysis requires.
+On any rejection the prover restarts with a fresh sign b, as the bimodal analysis requires. The prover's randomness
+is hedged: it is derived from the caller's rnd, the secret key, the index and the whole statement, so reusing rnd
+across two messages does not reveal the key.
 
 ## Where this differs from the papers
 
 - **Recursion mod p.** The ring relation T v = A s holds mod p, so every recursion challenge and folded matrix
   is mod p (stored as uint16) and each membership check is multiplied by q2 to become a relation mod q.
   BLOOM writes these over Z_q; since q1 = p, the knowledge error per level is the same 1/p.
-- **Rejection order.** z3 and its rejection come before the recursion challenges, so a rejected z3 does not
-  repeat the linear-in-N fold. R is still drawn after the commitment to s1, and z3's well-formedness is
-  proven in the later Type-2 batch.
+- **Rejection order.** z3 comes before the recursion challenges (R is still drawn after the commitment to s1, and
+  z3's well-formedness is proven in the later Type-2 batch), but its rejection test runs after c, jointly with z1's:
+  z1 and z3 share the sign b, and two separate cosh tests would leave the accepted pair correlated through b, so
+  it would not be the pair of independent Gaussians the simulator of BLOOM.pdf Thm. 2.6 outputs. Every attempt
+  therefore runs the fold: about 3.3 folds per signature instead of 2.0.
 - **Tag as a Type-1 relation.** q2 (B s' - u b) = 0 is proven over R_q directly (batched with mu) rather than
   coefficient by coefficient in the Type-2 batch. Equivalent, fewer ring products.
 - **Sign in the range proof.** The binary proof covers (b + 1)/2, so the projection R also covers b's constant
@@ -63,10 +68,13 @@ On any rejection the prover restarts with a fresh sign b, as the bimodal analysi
   uncompressed formula of BLOOM.pdf Sec. 6 minus about 1 bit per Gaussian coefficient, because z1, z2, z3 are
   Golomb-Rice coded instead of the "2.57 + ceil(log s)" bound.
 - **Ring digest.** The ring is bound into the transcript through a digest the caller computes once per ring
-  (hashing 512 MB per signature at N = 2^21 would dominate everything else).
+  (hashing 512 MB per signature at N = 2^21 would dominate everything else). `ring_digest` also refuses rings
+  holding a key with a coefficient >= p or the zero key; `verify` trusts the digest it is given, so a verifier must
+  compute it itself from the ring it holds.
 
 ## Known shortcuts (benchmark-grade, not production)
 
 - Gaussian sampling rounds a Box-Muller sample; not constant time and only statistically close to D_s.
-- The challenge-norm test uses doubles (`-ffp-contract=off` keeps it identical across CPUs).
+- The prover's rejection tests use doubles; the verifier uses integers only (the challenge-set test is exact, in
+  640-bit arithmetic, about 0.35 ms per challenge).
 - Rejection sampling and all arithmetic branch on secrets.

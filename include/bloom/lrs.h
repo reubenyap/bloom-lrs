@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 #include "bloom/arith.h"
@@ -21,7 +22,8 @@ struct Params {
     std::size_t n, nB, m; // key matrix A is n x m, tag matrix B is nB x m, over R_p
     std::size_t ncm;      // Ajtai rows of the ABDLOP commitment
     std::size_t m1, m2;   // committed short vector length (m + k + 1) and randomness length
-    double s1, s2, s3;    // Gaussian widths for z1, z2 and the range-proof mask z3
+    uint64_t s1sq, s2sq, s3sq; // squared Gaussian widths, exact integers: the verifier uses only these
+    double s1, s2, s3;    // Gaussian widths for z1, z2 and the range-proof mask z3 (the prover's samplers)
     std::size_t N() const { return std::size_t(64) << (3 * k); }
 };
 Params make_params(int set, unsigned k, bool sec128 = false);
@@ -40,8 +42,12 @@ struct SecretKey { std::vector<uint8_t> s; }; // m*d bits
 struct KeyPair { SecretKey sk; std::vector<uint16_t> pk; }; // pk = A s mod p, n*d coefficients
 KeyPair keygen(const PublicParams& pp, const Seed& rnd);
 
-// Collision-resistant digest of the ring, bound into every challenge. Callers that keep the
-// ring as a long-lived set (like Firo's anonymity sets) compute this once per set.
+// pk has n*d coefficients, all below p, and is not the zero key (which anyone can sign for).
+bool valid_public_key(const PublicParams& pp, std::span<const uint16_t> pk);
+
+// Collision-resistant digest of the ring, bound into every challenge. Throws std::invalid_argument if a key has a
+// coefficient >= p or is zero. verify() trusts the digest it is given, so a verifier must compute it here from the
+// ring it holds (Firo: once per anonymity set), never take it from the signer.
 Seed ring_digest(const Ring& ring);
 
 struct Signature {
@@ -52,7 +58,8 @@ struct Signature {
 
 struct SignStats { unsigned attempts = 0; }; // rejection-sampling restarts, for benchmarks
 
-// index: position of the signer's key in the ring; rnd: prover randomness.
+// index: position of the signer's key in the ring; rnd: fresh random bytes. The prover's randomness is hedged
+// (derived from rnd, sk and the whole statement), so a repeated rnd does not leak the key.
 Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std::size_t index, const SecretKey& sk,
                const std::vector<uint8_t>& msg, const Seed& rnd, SignStats* stats = nullptr);
 bool verify(const PublicParams& pp, const Ring& ring, const Seed& digest, const std::vector<uint8_t>& msg,

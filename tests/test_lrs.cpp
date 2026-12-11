@@ -1,7 +1,9 @@
 // Correctness gates for the LRS: round trip, rejection of tampered inputs, linking.
 // Usage: test_lrs [max_k]  (default 2; k = 2 is a ring of 4,096 keys)
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <stdexcept>
 
 #include "bloom/lrs.h"
 #include "bloom/shake.h"
@@ -57,6 +59,28 @@ int main(int argc, char** argv) {
                 bad = s1;
                 bad.tag[0] = uint16_t((bad.tag[0] + 1) % P); // a forged key image must not verify
                 CHECK(!verify(pp, ring, dg, msg, bad));
+                // Hedged randomness: the same rnd on another message gives unrelated masks, so already the commitment
+                // tA (the first ncm polynomials of the proof) differs; on the same statement, signing is deterministic.
+                const Signature r1 = sign(pp, ring, dg, ia, alice.sk, msg, seed_of(9, 9));
+                const Signature r2 = sign(pp, ring, dg, ia, alice.sk, msg2, seed_of(9, 9));
+                const std::size_t ta = pp.prm.ncm * D * 4;
+                CHECK(!std::equal(r1.proof.begin(), r1.proof.begin() + ta, r2.proof.begin()));
+                CHECK(sign(pp, ring, dg, ia, alice.sk, msg, seed_of(9, 9)).proof == r1.proof);
+                CHECK(verify(pp, ring, dg, msg2, r2));
+
+                // Key validation: ring_digest refuses the zero key and coefficients >= p.
+                CHECK(valid_public_key(pp, alice.pk));
+                std::vector<uint16_t> zero(alice.pk.size(), 0), big = alice.pk;
+                big[3] = uint16_t(P);
+                CHECK(!valid_public_key(pp, zero) && !valid_public_key(pp, big));
+                for (const auto* badkey : {&zero, &big}) {
+                    Ring r = ring;
+                    std::copy(badkey->begin(), badkey->end(), r.coeffs.begin() + 1 * r.nd);
+                    bool threw = false;
+                    try { ring_digest(r); } catch (const std::invalid_argument&) { threw = true; }
+                    CHECK(threw);
+                }
+
                 Ring other = ring;
                 other.coeffs[ia * other.nd] = uint16_t((other.coeffs[ia * other.nd] + 1) % P); // signer's key removed
                 CHECK(!verify(pp, other, ring_digest(other), msg, s1));

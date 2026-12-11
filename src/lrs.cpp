@@ -3,8 +3,10 @@
 #include "bloom/lrs.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
 #include <numbers>
 #include <stdexcept>
 #include <string_view>
@@ -21,7 +23,9 @@ constexpr std::size_t NG = LAMBDA / 2;   // garbage polynomials after the trace 
 constexpr std::size_t RP = 256;          // range-proof projection dimension
 constexpr std::size_t NY = RP / D;       // polynomials holding the range-proof mask
 constexpr int KAPPA = 8;
-constexpr double ETA = 140, GAMMA1 = 1.2, GAMMA2 = 1.2, GAMMA3 = 1.0, TBOUND = 1.64;
+constexpr double ETA = 140, GAMMA1 = 1.2, GAMMA2 = 1.2, GAMMA3 = 1.0;
+// The verifier uses integers only: (GAMMA1 * ETA)^2 = (GAMMA2 * ETA)^2 = 28224, GAMMA3^2 = 1, TBOUND^2 = 1.64^2 = 26896 / 10^4.
+constexpr uint64_t GE2 = 28224, TB2_NUM = 26896, TB2_DEN = 10000;
 constexpr uint32_t INV4 = uint32_t(uint64_t(INV2) * INV2 % Q);
 
 // BDLOP row layout (rows of Bm): message rows first, then the quadratic-garbage commitment t.
@@ -93,16 +97,25 @@ int64_t gauss(Shake128& x, double s) {
     return std::llround(s * r * std::cos(th));
 }
 
-// Bimodal rejection (BLOOM Fig. 3 Rej2 / LNP22 Rej0): accept z = y + v with prob 1/(M exp(-|v|^2/2s^2) cosh(<z,v>/s^2)).
-bool rej_bimodal(Shake128& x, const std::vector<int64_t>& z, const std::vector<int64_t>& v, double s, double gamma) {
-    double vv = 0, zv = 0;
-    for (std::size_t i = 0; i < z.size(); i++) { vv += double(v[i]) * v[i]; zv += double(z[i]) * v[i]; }
-    const double M = std::exp(1 / (2 * gamma * gamma));
-    const double p = 1 / (M * std::exp(-vv / (2 * s * s)) * std::cosh(zv / (s * s)));
-    return u01(x) <= p;
+// Bimodal rejection (BLOOM Fig. 3 Rej2 / LNP22 Rej0) over vectors masked with one shared sign b, z_i = y_i + b v_i:
+// accept with prob 1 / (M exp(-sum |v_i|^2 / 2 s_i^2) cosh(sum <z_i, v_i> / s_i^2)), M = exp(sum 1 / 2 gamma_i^2).
+// Vectors that share b must be tested together: separate tests (cosh of each sum) leave the accepted z_i correlated
+// through b, so they are no longer the independent Gaussians the simulator outputs (BLOOM.pdf Thm. 2.6).
+struct RejPart { const std::vector<int64_t>& z; const std::vector<int64_t>& v; double s, gamma; };
+bool rej_bimodal(Shake128& x, std::initializer_list<RejPart> parts) {
+    double logm = 0, e = 0, a = 0;
+    for (const RejPart& t : parts) {
+        double vv = 0, zv = 0;
+        for (std::size_t i = 0; i < t.z.size(); i++) { vv += double(t.v[i]) * t.v[i]; zv += double(t.z[i]) * t.v[i]; }
+        logm += 1 / (2 * t.gamma * t.gamma);
+        e += vv / (2 * t.s * t.s);
+        a += zv / (t.s * t.s);
+    }
+    return u01(x) <= 1 / (std::exp(logm - e) * std::cosh(a));
 }
 
-double norm2(const std::vector<int64_t>& v) { double s = 0; for (auto x : v) s += double(x) * x; return s; }
+// Exact: every caller's coefficients are below 2^19 (Rice decoding caps them), so the sum stays below 2^52.
+uint64_t norm2(const std::vector<int64_t>& v) { uint64_t s = 0; for (auto x : v) s += uint64_t(x * x); return s; }
 
 std::vector<int64_t> centered_vec(const PolyVec& v) {
     std::vector<int64_t> out;
@@ -140,32 +153,80 @@ struct Transcript {
     }
 };
 
+// Exact test of c in C: ||c^64||_1 <= eta^64. Coefficients of c^(2^j) are below ||c||_1^(2^j) <= 504^(2^j) < 2^(9 * 2^j),
+// so those of c^64 and their sum stay below 2^583: magnitudes fit 10 64-bit limbs, kept with a separate sign.
+// Integers only, so every platform draws the same challenge (a floating-point log here could differ in its last bit).
+constexpr std::size_t BL = 10;
+using Big = std::array<uint64_t, BL>;
+
+std::size_t limbs(const Big& a) { std::size_t n = BL; while (n && !a[n - 1]) n--; return n; }
+bool big_less(const Big& a, const Big& b) {
+    for (std::size_t i = BL; i--;) if (a[i] != b[i]) return a[i] < b[i];
+    return false;
+}
+void big_add(Big& a, const Big& b) {
+    unsigned __int128 c = 0;
+    for (std::size_t i = 0; i < BL; i++) { c += (unsigned __int128)a[i] + b[i]; a[i] = uint64_t(c); c >>= 64; }
+}
+void big_sub(Big& a, const Big& b) { // a -= b, a >= b
+    uint64_t borrow = 0;
+    for (std::size_t i = 0; i < BL; i++) {
+        const uint64_t t = a[i] - b[i] - borrow;
+        borrow = (a[i] < b[i]) || (a[i] - b[i] < borrow);
+        a[i] = t;
+    }
+}
+void big_mul_acc(Big& acc, const Big& a, const Big& b, std::size_t n) { // acc += a * b, a and b below 2^(64 n)
+    for (std::size_t i = 0; i < n; i++) {
+        unsigned __int128 c = 0;
+        std::size_t j = 0;
+        for (; j < n && i + j < BL; j++) {
+            c += (unsigned __int128)a[i] * b[j] + acc[i + j];
+            acc[i + j] = uint64_t(c);
+            c >>= 64;
+        }
+        for (std::size_t t = i + j; c && t < BL; t++) { c += acc[t]; acc[t] = uint64_t(c); c >>= 64; }
+    }
+}
+
+bool in_challenge_set(const int64_t* c) {
+    std::array<Big, D> mag{};
+    std::array<bool, D> neg{};
+    for (std::size_t i = 0; i < D; i++) { mag[i][0] = uint64_t(c[i] < 0 ? -c[i] : c[i]); neg[i] = c[i] < 0; }
+    for (int sq = 0; sq < 6; sq++) { // v <- v^2 in Z[X]/(X^64 + 1)
+        std::size_t n = 0;
+        for (auto& m : mag) n = std::max(n, limbs(m));
+        std::array<Big, D> pos{}, negacc{};
+        for (std::size_t i = 0; i < D; i++) {
+            if (!limbs(mag[i])) continue;
+            for (std::size_t j = 0; j < D; j++) {
+                if (!limbs(mag[j])) continue;
+                std::size_t k = i + j;
+                bool minus = neg[i] != neg[j];
+                if (k >= D) { k -= D; minus = !minus; }
+                big_mul_acc(minus ? negacc[k] : pos[k], mag[i], mag[j], n);
+            }
+        }
+        for (std::size_t k = 0; k < D; k++) {
+            neg[k] = big_less(pos[k], negacc[k]);
+            if (neg[k]) { big_sub(negacc[k], pos[k]); mag[k] = negacc[k]; } else { big_sub(pos[k], negacc[k]); mag[k] = pos[k]; }
+        }
+    }
+    Big l1{}, bound{};
+    for (auto& m : mag) big_add(l1, m);
+    bound[0] = 1;
+    for (int i = 0; i < 64; i++) { Big e{}; big_mul_acc(e, bound, Big{uint64_t(ETA)}, BL); bound = e; } // 140^64 < 2^457
+    return limbs(l1) && !big_less(bound, l1);
+}
+
 // Challenge c in C (BLOOM eq. 15): coefficients in [-kappa, kappa], sigma(c) = c, (||c^64||_1)^(1/64) <= eta.
-// ponytail: the norm test is in double precision, deterministic given IEEE-754 without FMA contraction
-// (-ffp-contract=off is set for this file); an exact integer test is only needed if a boundary case ever shows up.
 Poly sample_challenge(const Seed& cseed) {
     Shake128 x(cseed);
     for (;;) {
         int64_t c[D] = {};
         for (std::size_t i = 0; i < D / 2; i++) c[i] = int64_t(x.uniform_mod(2 * KAPPA + 1)) - KAPPA;
         for (std::size_t i = 1; i < D / 2; i++) c[D - i] = -c[i];
-        double v[D], logscale = 0;
-        for (std::size_t i = 0; i < D; i++) v[i] = double(c[i]);
-        for (int sq = 0; sq < 6; sq++) { // v <- v^2 in R, renormalised; c^(2^6) = c^64
-            double w[D] = {};
-            for (std::size_t i = 0; i < D; i++)
-                for (std::size_t j = 0; j < D; j++) {
-                    if (i + j < D) w[i + j] += v[i] * v[j]; else w[i + j - D] -= v[i] * v[j];
-                }
-            double mx = 0;
-            for (double t : w) mx = std::max(mx, std::fabs(t));
-            if (mx == 0) break;
-            for (std::size_t i = 0; i < D; i++) v[i] = w[i] / mx;
-            logscale = 2 * logscale + std::log(mx);
-        }
-        double l1 = 0;
-        for (double t : v) l1 += std::fabs(t);
-        if (l1 > 0 && (logscale + std::log(l1)) / 64 <= std::log(ETA)) return poly_of(c);
+        if (in_challenge_set(c)) return poly_of(c);
     }
 }
 
@@ -216,7 +277,7 @@ struct BitReader {
     std::vector<int64_t> rice_vec(std::size_t n, int K) { std::vector<int64_t> v(n); for (auto& x : v) x = rice(K); return v; }
 };
 
-int rice_k(double s) { return int(std::floor(std::log2(s))); }
+int rice_k(uint64_t s_sq) { return (std::bit_width(s_sq) - 1) / 2; } // floor(log2 s) from s^2, in integers
 
 // ---------- the proved statement (S1)-(S5) after batching ----------
 
@@ -478,10 +539,12 @@ Params make_params(int set, unsigned k, bool sec128) {
     p.ncm = sec128 ? 21 : 18;
     p.m1 = p.m + k + 1;
     p.m2 = (sec128 ? 60 : 53) + ell;
-    const double alpha = std::sqrt(double(p.m * D + k + 1));
-    p.s1 = GAMMA1 * ETA * alpha;
-    p.s2 = GAMMA2 * 1.0 * ETA * std::sqrt(double(p.m2 * D));
-    p.s3 = GAMMA3 * std::sqrt(337.0) * std::sqrt(double(p.m * D + k + 2)); // range proof also covers the sign
+    p.s1sq = GE2 * (p.m * D + k + 1);       // s1 = gamma1 eta sqrt(md + k + 1)
+    p.s2sq = GE2 * (p.m2 * D);              // s2 = gamma2 nu eta sqrt(m2 d), nu = 1
+    p.s3sq = 337 * (p.m * D + k + 2);       // s3 = gamma3 sqrt(337 (md + k + 2)): the range proof also covers the sign
+    p.s1 = std::sqrt(double(p.s1sq));
+    p.s2 = std::sqrt(double(p.s2sq));
+    p.s3 = std::sqrt(double(p.s3sq));
     return p;
 }
 
@@ -527,7 +590,20 @@ KeyPair keygen(const PublicParams& pp, const Seed& rnd) {
     return kp;
 }
 
+bool valid_public_key(const PublicParams& pp, std::span<const uint16_t> pk) {
+    if (pk.size() != pp.prm.n * D) return false;
+    bool nonzero = false;
+    for (auto c : pk) { if (c >= P) return false; nonzero |= c != 0; }
+    return nonzero; // the zero key is A 0: anyone can sign for it
+}
+
 Seed ring_digest(const Ring& ring) {
+    if (!ring.nd || ring.coeffs.size() % ring.nd) throw std::invalid_argument("ring is not a whole number of keys");
+    for (std::size_t i = 0; i < ring.size(); i++) {
+        const uint16_t* k = &ring.coeffs[i * ring.nd];
+        if (std::any_of(k, k + ring.nd, [](uint16_t c) { return c >= P; }) || std::all_of(k, k + ring.nd, [](uint16_t c) { return c == 0; }))
+            throw std::invalid_argument("ring holds an invalid public key (a coefficient >= p, or the zero key)");
+    }
     std::vector<uint8_t> in = {'r', 'i', 'n', 'g'};
     in.reserve(4 + ring.coeffs.size() * 2);
     for (auto c : ring.coeffs) { in.push_back(uint8_t(c)); in.push_back(uint8_t(c >> 8)); }
@@ -541,13 +617,24 @@ Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std
     const Params& P = pp.prm;
     const std::size_t k = P.k, m = P.m, m1 = P.m1, m2 = P.m2, N = P.N();
     if (ring.nd != P.n * D || ring.size() != N || index >= N) throw std::invalid_argument("ring does not match parameters");
+    if (sk.s.size() != m * D) throw std::invalid_argument("secret key does not match parameters");
     const Rows rw{k};
-    Shake128 rng = xof(rnd, "sign");
 
     const PolyVec s = secret_polys(sk);
     Signature sig;
     sig.tag = mod_p(matvec(pp.Bh, P.nB, m, s.data()));
     const Transcript base = statement(pp, digest, sig.tag, msg);
+
+    // Hedged randomness: the masks depend on rnd, the key and the whole statement (base binds the parameters, ring
+    // digest, tag and message; the index is added). Two signatures that share rnd but differ in anything else get
+    // unrelated masks; with masks from rnd alone, z1 - z1' = (c - c') b s1 would give away the key.
+    std::vector<uint8_t> hin = {'s', 'i', 'g', 'n'};
+    hin.insert(hin.end(), rnd.begin(), rnd.end());
+    hin.insert(hin.end(), base.st.begin(), base.st.end());
+    for (int i = 0; i < 8; i++) hin.push_back(uint8_t(uint64_t(index) >> (8 * i)));
+    hin.insert(hin.end(), sk.s.begin(), sk.s.end());
+    Shake128 rng(hin);
+    std::fill(hin.begin(), hin.end(), 0); // ponytail: best-effort wipe of one secret copy; no zeroisation elsewhere yet
 
     // Selectors: index = x_1 (N/d~) + ... + x_k d + x_{k+1}.
     std::vector<std::size_t> sel(k + 1);
@@ -594,10 +681,10 @@ Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std
             vrp[j] = acc;
             z3[j] = y3[j] + acc;
         }
-        if (!rej_bimodal(rng, z3, vrp, P.s3, GAMMA3)) continue; // before the fold, so restarts here are cheap
+        // z3 shares the sign b with z1, so its rejection test is the joint one after c (below).
         {
             BitWriter bw;
-            bw.rice_vec(z3, rice_k(P.s3));
+            bw.rice_vec(z3, rice_k(P.s3sq));
             tr.absorb(12, bw.out);
         }
 
@@ -673,19 +760,20 @@ Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std
             const Poly p = poly_mul(c, s2[i]);
             for (std::size_t t = 0; t < D; t++) { cs2[i * D + t] = centered(p[t]); z2[i * D + t] += cs2[i * D + t]; }
         }
-        if (!rej_bimodal(rng, z1, cs1, P.s1, GAMMA1) || !rej_bimodal(rng, z2, cs2, P.s2, GAMMA2)) continue;
+        if (!rej_bimodal(rng, {{z1, cs1, P.s1, GAMMA1}, {z3, vrp, P.s3, GAMMA3}})) continue; // shared sign b
+        if (!rej_bimodal(rng, {{z2, cs2, P.s2, GAMMA2}})) continue;
 
         BitWriter bw;
         bw.polys(tA);
         bw.polys(tb_ty);
-        bw.rice_vec(z3, rice_k(P.s3));
+        bw.rice_vec(z3, rice_k(P.s3sq));
         bw.polys(tw);
         bw.polys(tg);
         for (auto& p : C.h) for (std::size_t t = 0; t < D; t++) if (t != 0 && t != D / 2) bw.bits(p[t], 32);
         bw.polys(tv);
         for (auto v : cseed) bw.bits(v, 8);
-        bw.rice_vec(z1, rice_k(P.s1));
-        bw.rice_vec(z2, rice_k(P.s2));
+        bw.rice_vec(z1, rice_k(P.s1sq));
+        bw.rice_vec(z2, rice_k(P.s2sq));
         sig.proof = std::move(bw.out);
         return sig;
     }
@@ -704,27 +792,27 @@ bool verify(const PublicParams& pp, const Ring& ring, const Seed& digest, const 
 
     BitReader br{sig.proof};
     const PolyVec tA = br.polys(P.ncm), tb_ty = br.polys(1 + NY);
-    const auto z3 = br.rice_vec(RP, rice_k(P.s3));
+    const auto z3 = br.rice_vec(RP, rice_k(P.s3sq));
     const PolyVec tw = br.polys(k), tg = br.polys(NG);
     C.h.assign(NG, Poly{});
     for (auto& p : C.h) for (std::size_t t = 0; t < D; t++) if (t != 0 && t != D / 2) { p[t] = uint32_t(br.bits(32)); if (p[t] >= Q) br.ok = false; }
     const PolyVec tv = br.polys(2);
     Seed cseed;
     for (auto& v : cseed) v = uint8_t(br.bits(8));
-    const auto z1 = br.rice_vec(m1 * D, rice_k(P.s1)), z2 = br.rice_vec(m2 * D, rice_k(P.s2));
+    const auto z1 = br.rice_vec(m1 * D, rice_k(P.s1sq)), z2 = br.rice_vec(m2 * D, rice_k(P.s2sq));
     if (!br.ok || (br.pos + 7) / 8 != sig.proof.size()) return false;
     while (br.pos % 8) if (br.bit()) return false; // canonical padding
 
-    if (norm2(z1) > P.s1 * P.s1 * 2 * double(m1 * D)) return false;
-    if (norm2(z2) > P.s2 * P.s2 * 2 * double(m2 * D)) return false;
-    if (norm2(z3) > TBOUND * TBOUND * double(RP) * P.s3 * P.s3) return false;
+    if (norm2(z1) > 2 * m1 * D * P.s1sq) return false;                  // ||z1|| <= s1 sqrt(2 m1 d)
+    if (norm2(z2) > 2 * m2 * D * P.s2sq) return false;                  // ||z2|| <= s2 sqrt(2 m2 d)
+    if (TB2_DEN * norm2(z3) > TB2_NUM * RP * P.s3sq) return false;      // ||z3|| <= 1.64 sqrt(256) s3
 
     tr.absorb(10, tA);
     tr.absorb(11, tb_ty);
     C.draw_R(tr);
     {
         BitWriter bw;
-        bw.rice_vec(z3, rice_k(P.s3));
+        bw.rice_vec(z3, rice_k(P.s3sq));
         tr.absorb(12, bw.out);
     }
     if (k > 0) {
