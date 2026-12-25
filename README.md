@@ -69,10 +69,14 @@ On any rejection the prover restarts with a fresh sign b, as the bimodal analysi
   responses are Golomb-Rice coded with a capped quotient; zero bits pad the proof to the length in the table
   (the mean plus ten standard deviations of the coded part; the prover restarts if a proof does not fit, which
   did not happen in about 600 measured proofs). The spec still leaves the layout open, so this is a proposal for it.
+- **Parameters** as of amendment 1 (25 Dec): s and delta 13 polynomials, r 17, nk 8; 0 to 8 inputs and 1 to 16
+  outputs, except 8 inputs take at most 15 outputs (143 shapes, four moduli up to just below 2^37).
+  `tools/pqspark_shapes.json` has SHA-256 28aa75674bc052064752152a286976644fe0923e7a4501398968a6643dc72a8e, the hash
+  the spec cites.
 - **One generated table.** `tools/gen_pqspark_shapes.py` writes `src/pqspark_shapes.inc` and
   `tools/pqspark_shapes.json` from the size model's output: dimensions, (D, gamma), code parameters, squared norm
   bounds as integers and proof lengths. The verifier uses no floating point.
-- Sizes are in the table above and include 88 to 214 bytes of padding. Before compression the same shapes took
+- Sizes are in the table above and include 86 to 229 bytes of padding. Before compression the 8 Dec widths took
   18,703, 34,520, 44,769, 67,348, 110,980 and 147,196 bytes. Matrix labels ("A_s", ..., "A1", "A2", "B") are this file's choice.
 - **Four garbage polynomials** through the trace trick (LNP22 Sec. 4.4) for the 8 batching rows, so the proof has
   11 n + 9 BDLOP rows.
@@ -82,25 +86,31 @@ On any rejection the prover restarts with a fresh sign b, as the bimodal analysi
   witness against the statement and refuses otherwise; there is no test that drives the verifier with a
   malicious prover beyond tampering with honest proofs and statements.
 
-Timings (cloud Xeon 2.3 GHz, one thread, -O3 without -march; `results/pqspark_*`), one set of 2^15 coins for all
-inputs / one set per input:
+Timings after amendment 1 (25 Dec; cloud Xeon 2.1 GHz, AVX-512 capable, one thread, -O3 without -march;
+`results/pqspark_am1_*`), one set of 2^15 coins for all inputs / one set per input. This machine is shared and
+noisy (runs differ by up to 2x), so each figure is the lowest of three 20-run medians. The 8 Dec code measured
+on the same machine and in the same way (`results/pqspark_8dec-code_*`) is in brackets; the wider secrets make
+no difference that this machine can resolve. The 8 Dec figures on the 2.3 GHz machine were about 20% lower.
 
 | Shape (in, out) | Verify (ms) | Prover, one attempt (ms) | Proof (bytes) |
 | --- | --- | --- | --- |
-| 0, 1 | 4.5 | 6.9 | 15,625 |
-| 1, 2 | 40 | 46 | 31,265 |
-| 2, 2 | 48 / 74 | 58 / 87 | 41,593 |
-| 4, 2 | 65 / 139 | 83 / 162 | 63,947 |
-| 8, 2 | 104 / 276 | 138 / 318 | 107,178 |
-| 8, 16 | 152 | 197 | 143,489 |
+| 0, 1 | 6 [5] | 8 [8] | 15,748 |
+| 1, 2 | 53 [47] | 62 [55] | 31,951 |
+| 2, 2 | 60 / 94 [58 / 90] | 71 / 105 [70 / 105] | 42,545 |
+| 4, 2 | 83 / 175 [81 / 198] | 103 / 196 [102 / 222] | 65,450 |
+| 8, 2 | 129 / 333 [141 / 383] | 169 / 373 [177 / 432] | 109,851 |
+| 2, 8 | 84 [101] | 103 [117] | 58,595 |
+| 8, 15 | 181 [8-16: 227] | 237 [8-16: 294] | 145,486 |
 
 The prover needs 4.67 attempts on average, and every attempt repeats the fold. Not counted: building a set
 (H_c and digest for 2^15 coins, 0.4 s once, incremental on a node) and expanding a shape's commitment keys
-(4 to 74 ms once per shape).
+(6 to 126 ms once per shape on this machine).
 
 ## Known shortcuts (benchmark-grade, not production)
 
 - Gaussian sampling rounds a Box-Muller sample; not constant time and only statistically close to D_s.
 - The challenge-norm test uses doubles (`-ffp-contract=off` keeps it identical across CPUs).
 - Rejection sampling and all arithmetic branch on secrets.
-- The same holds for the PQ Spark prover; its verifier's norm checks use doubles.
+- The same holds for the PQ Spark prover. Its verifier uses integers only (norm bounds from the generated table).
+  The spec (25 Dec) requires an exact, constant-time discrete Gaussian sampler and secret-independent rejection
+  timing in the prover; neither is implemented here yet.
