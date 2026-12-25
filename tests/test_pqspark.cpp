@@ -31,9 +31,9 @@ struct World {
 static World make_world(uint32_t seed, const std::vector<uint64_t>& values, std::size_t total) {
     auto x = rng_of(seed);
     World w;
-    w.key = SpendKey{rvec<12>(x), rvec<8>(x)};
+    w.key = SpendKey{rvec<NS>(x), rvec<NNK>(x)};
     for (uint64_t v : values) {
-        w.secrets.push_back(CoinSecret{rvec<12>(x), rvec<16>(x), v});
+        w.secrets.push_back(CoinSecret{rvec<NDELTA>(x), rvec<NR>(x), v});
         w.coins.push_back(make_coin(w.key, w.secrets.back()));
     }
     while (w.coins.size() < total) {
@@ -61,7 +61,7 @@ static Tx make_tx(const World& w, const std::vector<std::size_t>& spend, const s
         a += w.secrets[i].v;
     }
     for (uint64_t v : outs) {
-        TxWitness::Out o{v, rvec<16>(x)};
+        TxWitness::Out o{v, rvec<NR>(x)};
         CoinSecret cs{{}, o.r, v};
         t.st.outs.push_back(make_coin(SpendKey{}, cs).C);
         t.wit.outs.push_back(o);
@@ -206,7 +206,7 @@ int main(int argc, char** argv) {
         t.st.nfs.push_back(nullifier(hash_c(w3.coins[1]), w.key.nk));
         t.wit.ins.push_back({1, w3.secrets[1]});
         auto x = rng_of(77);
-        TxWitness::Out o{7 + 99 + 60 + 1000, rvec<16>(x)};
+        TxWitness::Out o{7 + 99 + 60 + 1000, rvec<NR>(x)};
         t.st.outs.push_back(make_coin(SpendKey{}, CoinSecret{{}, o.r, o.v}).C);
         t.wit.outs.push_back(o);
         t.st.a_negative = true;
@@ -216,15 +216,20 @@ int main(int argc, char** argv) {
         CHECK(verify(t.st, proof));
         std::printf("3-1 (two sets): %zu bytes, %u attempts\n", proof.size(), att);
     }
-    if (big) { // 8 in, 16 out: the largest shape, q just below 2^37
-        std::vector<uint64_t> outs(16, 100);
-        outs[0] = 1000 + 2500 + 7 + 0 + (1ull << 40) + 99 + 12345 + 5 - 1500 - 11;
+    { // 8 in, 16 out is not a shape (8-input transactions take at most 15 outputs)
+        bool threw = false;
+        try { warm_keys(8, 16); } catch (const std::invalid_argument&) { threw = true; }
+        CHECK(threw);
+    }
+    if (big) { // 8 in, 15 out: the largest shape, q just below 2^37
+        std::vector<uint64_t> outs(15, 100);
+        outs[0] = 1000 + 2500 + 7 + 0 + (1ull << 40) + 99 + 12345 + 5 - 1400 - 11;
         Tx t = make_tx(w, {0, 1, 2, 3, 4, 5, 6, 7}, outs, 15);
         CHECK(t.st.a_abs == 11);
         unsigned att;
         const auto proof = prove_checked(t, 5, &att);
         CHECK(verify(t.st, proof));
-        std::printf("8-16: %zu bytes, %u attempts\n", proof.size(), att);
+        std::printf("8-15: %zu bytes, %u attempts\n", proof.size(), att);
     }
     std::puts("pqspark tests passed");
 }

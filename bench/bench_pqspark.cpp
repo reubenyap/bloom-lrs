@@ -42,14 +42,14 @@ int main(int argc, char** argv) {
 
     const uint8_t seed[] = {'b', 'e', 'n', 'c', 'h'};
     bloom::Shake128 x(seed);
-    const SpendKey key{rvec<12>(x), rvec<8>(x)};
+    const SpendKey key{rvec<NS>(x), rvec<NNK>(x)};
     // Sets: ours are the first MAX_IN coins (value 1000 each), the rest are random columns.
     std::vector<CoinSecret> secrets;
     std::vector<std::unique_ptr<AnonSet>> sets;
     std::vector<std::vector<Coin>> coins(distinct ? MAX_IN : 1);
     for (auto& cs : coins) {
         for (std::size_t i = 0; i < MAX_IN; i++) {
-            secrets.push_back(CoinSecret{rvec<12>(x), rvec<16>(x), 1000});
+            secrets.push_back(CoinSecret{rvec<NDELTA>(x), rvec<NR>(x), 1000});
             cs.push_back(make_coin(key, secrets.back()));
         }
         while (cs.size() < N) {
@@ -80,7 +80,7 @@ int main(int argc, char** argv) {
             a += 1000;
         }
         for (std::size_t o = 0; o < m; o++) {
-            TxWitness::Out out{uint64_t(300 + o), rvec<16>(x)};
+            TxWitness::Out out{uint64_t(300 + o), rvec<NR>(x)};
             st.outs.push_back(make_coin(SpendKey{}, CoinSecret{{}, out.r, out.v}).C);
             w.outs.push_back(out);
             a -= int64_t(out.v);

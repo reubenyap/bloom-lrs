@@ -19,15 +19,16 @@ inline constexpr uint32_t P = 65437;             // coin modulus p
 inline constexpr unsigned K = 3;                 // recursion depth
 inline constexpr std::size_t N = std::size_t(64) << (3 * K); // anonymity set size 2^15
 inline constexpr std::size_t COL = 12;           // polynomials per column: P (2), C (2), c_j (8)
-inline constexpr std::size_t MAX_IN = 8, MAX_OUT = 16;
+inline constexpr std::size_t MAX_IN = 8, MAX_OUT = 16; // 8-input transactions take at most 15 outputs (143 shapes)
+inline constexpr std::size_t NS = 13, NNK = 8, NDELTA = 13, NR = 17; // polynomials in s, nk, delta, r (amendment 1)
 
 using PolyP = std::array<uint16_t, D>; // element of R_p, coefficients < p
 using Bits = std::array<uint8_t, D>;   // binary polynomial
 using Hash = std::array<uint8_t, 32>;
 
 struct Coin { std::array<PolyP, 2> P, C; };
-struct SpendKey { std::array<Bits, 12> s; std::array<Bits, 8> nk; };
-struct CoinSecret { std::array<Bits, 12> delta; std::array<Bits, 16> r; uint64_t v = 0; };
+struct SpendKey { std::array<Bits, NS> s; std::array<Bits, NNK> nk; };
+struct CoinSecret { std::array<Bits, NDELTA> delta; std::array<Bits, NR> r; uint64_t v = 0; };
 
 // (P, C) = Coin(s, nk, delta, r, bits(v)) mod p.
 Coin make_coin(const SpendKey& key, const CoinSecret& cs);
@@ -56,7 +57,7 @@ struct TxStatement {
 struct TxWitness {
     SpendKey key;
     struct In { std::size_t index; CoinSecret coin; };  // position in the set and the coin's opening
-    struct Out { uint64_t v; std::array<Bits, 16> r; };
+    struct Out { uint64_t v; std::array<Bits, NR> r; };
     std::vector<In> ins;
     std::vector<Out> outs;
 };

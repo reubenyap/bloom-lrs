@@ -183,7 +183,7 @@ Bits bits_of(uint64_t v) { Bits b; for (std::size_t i = 0; i < D; i++) b[i] = (v
 
 // ---------- coin matrices, coins, H_c, nullifiers, sets ----------
 
-struct CoinMat { std::vector<NttPoly> As, An, Ad, Ar, Ac, Av; }; // 2x12, 2x8, 2x12, 2x16, 2x16, 2x1 over R_p
+struct CoinMat { std::vector<NttPoly> As, An, Ad, Ar, Ac, Av; }; // 2xNS, 2xNNK, 2xNDELTA, 2xNR, 2xNR, 2x1 over R_p
 
 std::vector<NttPoly> coin_matrix(std::string_view name, std::size_t polys) {
     Bytes in;
@@ -194,8 +194,8 @@ std::vector<NttPoly> coin_matrix(std::string_view name, std::size_t polys) {
     return m;
 }
 const CoinMat& coin_mat() {
-    static const CoinMat m{coin_matrix("A_s", 24), coin_matrix("A_n", 16), coin_matrix("A_delta", 24),
-                           coin_matrix("A_r", 32), coin_matrix("A_c", 32), coin_matrix("A_v", 2)};
+    static const CoinMat m{coin_matrix("A_s", 2 * NS), coin_matrix("A_n", 2 * NNK), coin_matrix("A_delta", 2 * NDELTA),
+                           coin_matrix("A_r", 2 * NR), coin_matrix("A_c", 2 * NR), coin_matrix("A_v", 2)};
     return m;
 }
 
@@ -205,12 +205,12 @@ template <std::size_t n> std::array<NttPoly, n> ntt_bits(const std::array<Bits, 
     return out;
 }
 
-std::array<PolyP, 2> commit_value(const std::array<Bits, 16>& r, uint64_t v) { // C = A_c r + A_v bits(v)
+std::array<PolyP, 2> commit_value(const std::array<Bits, NR>& r, uint64_t v) { // C = A_c r + A_v bits(v)
     const CoinMat& M = coin_mat();
     const auto rh = ntt_bits(r);
     const NttPoly bh = ntt_bits(bits_of(v));
     NttPoly acc[2] = {};
-    matvec_acc(acc, M.Ac.data(), 2, 16, rh.data());
+    matvec_acc(acc, M.Ac.data(), 2, NR, rh.data());
     matvec_acc(acc, M.Av.data(), 2, 1, &bh);
     return {mod_p(acc[0]), mod_p(acc[1])};
 }
@@ -249,10 +249,10 @@ Coin make_coin(const SpendKey& key, const CoinSecret& cs) {
     const auto dh = ntt_bits(cs.delta);
     const auto rh = ntt_bits(cs.r);
     NttPoly acc[2] = {};
-    matvec_acc(acc, M.As.data(), 2, 12, sh.data());
-    matvec_acc(acc, M.An.data(), 2, 8, nh.data());
-    matvec_acc(acc, M.Ad.data(), 2, 12, dh.data());
-    matvec_acc(acc, M.Ar.data(), 2, 16, rh.data());
+    matvec_acc(acc, M.As.data(), 2, NS, sh.data());
+    matvec_acc(acc, M.An.data(), 2, NNK, nh.data());
+    matvec_acc(acc, M.Ad.data(), 2, NDELTA, dh.data());
+    matvec_acc(acc, M.Ar.data(), 2, NR, rh.data());
     return Coin{{mod_p(acc[0]), mod_p(acc[1])}, commit_value(cs.r, cs.v)};
 }
 
@@ -307,6 +307,8 @@ namespace {
 
 // ---------- shapes and commitment keys ----------
 
+constexpr std::size_t IN_W = NDELTA + NR + 1 + 11; // per input before u_1..u_K, v: delta, r, b, e
+
 struct Shape {
     std::size_t n, m, beta, m1, ncm, m2, m2a, rows;
     Rq R;
@@ -314,14 +316,14 @@ struct Shape {
     double s1, sb, s2, se; // standard deviations, used by the prover's sampling only
     // Ajtai vector s1 = (s, nk, per input (delta, r, b, e, u_1..u_K, v), per output (b, r), carries), then the sign.
     std::size_t s() const { return 0; }
-    std::size_t nk() const { return 12; }
-    std::size_t in(std::size_t i) const { return (n ? 20 : 0) + (40 + K + 1) * i; } // no key part without inputs
+    std::size_t nk() const { return NS; }
+    std::size_t in(std::size_t i) const { return (n ? NS + NNK : 0) + (IN_W + K + 1) * i; } // no key part without inputs
     std::size_t in_delta(std::size_t i) const { return in(i); }
-    std::size_t in_r(std::size_t i) const { return in(i) + 12; }
-    std::size_t in_b(std::size_t i) const { return in(i) + 28; }
-    std::size_t in_e(std::size_t i) const { return in(i) + 29; }
-    std::size_t in_u(std::size_t i, std::size_t j) const { return in(i) + 40 + j; } // j = 0..K-1, then v at j = K
-    std::size_t out(std::size_t o) const { return in(n) + 17 * o; }
+    std::size_t in_r(std::size_t i) const { return in(i) + NDELTA; }
+    std::size_t in_b(std::size_t i) const { return in(i) + NDELTA + NR; }
+    std::size_t in_e(std::size_t i) const { return in(i) + NDELTA + NR + 1; }
+    std::size_t in_u(std::size_t i, std::size_t j) const { return in(i) + IN_W + j; } // j = 0..K-1, then v at j = K
+    std::size_t out(std::size_t o) const { return in(n) + (1 + NR) * o; }
     std::size_t out_b(std::size_t o) const { return out(o); }
     std::size_t out_r(std::size_t o) const { return out(o) + 1; }
     std::size_t car() const { return out(m); }
@@ -337,6 +339,7 @@ struct Shape {
 Shape make_shape(std::size_t n, std::size_t m) {
     if (n > MAX_IN || m < 1 || m > MAX_OUT) throw std::invalid_argument("0 to 8 inputs and 1 to 16 outputs");
     const ShapeRow& sr = SHAPES[n][m - 1];
+    if (sr.len == 0) throw std::invalid_argument("8-input transactions take at most 15 outputs");
     Shape S;
     S.n = n;
     S.m = m;
@@ -763,14 +766,14 @@ struct Ctx {
         std::vector<NttPoly> coin(4 * n), UW(n * K);
         NttPoly keypart[2] = {};
         if (n) {
-            matvec_acc(keypart, M.As.data(), 2, 12, &X[S.s()]);
-            matvec_acc(keypart, M.An.data(), 2, 8, &X[S.nk()]);
+            matvec_acc(keypart, M.As.data(), 2, NS, &X[S.s()]);
+            matvec_acc(keypart, M.An.data(), 2, NNK, &X[S.nk()]);
         }
         for (std::size_t i = 0; i < n; i++) {
             NttPoly c4[4] = {keypart[0], keypart[1], NttPoly{}, NttPoly{}};
-            matvec_acc(c4, M.Ad.data(), 2, 12, &X[S.in_delta(i)]);
-            matvec_acc(c4, M.Ar.data(), 2, 16, &X[S.in_r(i)]);
-            matvec_acc(c4 + 2, M.Ac.data(), 2, 16, &X[S.in_r(i)]);
+            matvec_acc(c4, M.Ad.data(), 2, NDELTA, &X[S.in_delta(i)]);
+            matvec_acc(c4, M.Ar.data(), 2, NR, &X[S.in_r(i)]);
+            matvec_acc(c4 + 2, M.Ac.data(), 2, NR, &X[S.in_r(i)]);
             matvec_acc(c4 + 2, M.Av.data(), 2, 1, &X[S.in_b(i)]);
             for (std::size_t c = 0; c < 4; c++) coin[4 * i + c] = R.ntt(R.intt(c4[c]));
             for (std::size_t j = 0; j < K; j++) {
@@ -859,7 +862,7 @@ struct Ctx {
         }
         for (std::size_t o = 0; o < m; o++) { // q2 (A_c r' + A_v b' - b C^out), two rows
             NttPoly t[2] = {};
-            matvec_acc(t, M.Ac.data(), 2, 16, &X[S.out_r(o)]);
+            matvec_acc(t, M.Ac.data(), 2, NR, &X[S.out_r(o)]);
             matvec_acc(t, M.Av.data(), 2, 1, &X[S.out_b(o)]);
             for (std::size_t r = 0; r < 2; r++, k++) {
                 NttPoly bc{};
