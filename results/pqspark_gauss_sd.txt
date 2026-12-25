@@ -1,0 +1,3 @@
+143 shapes, 308 distinct widths; lowest pass rate of the sampler 0.8209
+per coefficient: distance <= 2^-181.5 (the privacy proof asks for 2^-150)
+per attempt: distance <= 2^-165.9

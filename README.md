@@ -111,6 +111,30 @@ The prover needs 4.67 attempts on average, and every attempt repeats the fold. N
 - Gaussian sampling rounds a Box-Muller sample; not constant time and only statistically close to D_s.
 - The challenge-norm test uses doubles (`-ffp-contract=off` keeps it identical across CPUs).
 - Rejection sampling and all arithmetic branch on secrets.
-- The same holds for the PQ Spark prover. Its verifier uses integers only (norm bounds from the generated table).
-  The spec (25 Dec) requires an exact, constant-time discrete Gaussian sampler and secret-independent rejection
-  timing in the prover; neither is implemented here yet.
+- The PQ Spark prover's Gaussians and rejection decisions do not have these shortcuts (next section). The rest of
+  its arithmetic (reductions with `%`, which compiles to a division whose latency can depend on the operand,
+  centring, the hint) has not been audited for constant time yet. Its verifier uses integers only.
+
+## PQ Spark prover: Gaussian sampler and rejection steps
+
+`include/pqspark/gauss.h`, constants from `tools/gen_pqspark_gauss.py`. No floating point; every secret-dependent
+choice is a mask, and every table is read in full.
+
+- **Sampler for D_{Z,sigma}**, sigma^2 = N/Dn exactly (every width in the spec is such a rational): a base value
+  y >= 0 with weight exp(-y^2/8) from a 192-bit cumulative table scanned in full; z uniform in [0, k) with
+  k = ceil(sigma/2); x = k y + z, accepted with probability exp(-(x^2/(2 sigma^2) - y^2/8)), computed in 192-bit
+  fixed point; a random sign, rejecting -0. With exact arithmetic the output is exactly D_{Z,sigma}. How many
+  passes a sample takes depends only on rejected draws, never on the value returned.
+- **Rejection steps** (Lemma Z's joint step and the z2 step): rho = 2 exp(||v||^2/2 - ln M - |a|) / (1 + exp(-2|a|))
+  with a = <z, v>_Sigma, from integer inner products and exact rationals (ln M = 43/36 and 25/72), then one
+  Bernoulli trial against 192 random bits. The restart on a large range-proof shift is an integer comparison.
+- **Error and distance.** exp(-t) is within 2^-183 and rho within 2^-180 of the true values (the generator checks
+  its bit-exact emulation against a 600-bit reference). `tools/pqspark_gauss_sd.py` turns this into a distance
+  from the ideal of at most 2^-181.5 per coefficient and 2^-165.9 per prover attempt, over all 143 shapes; the
+  privacy proof asks for 2^-150 per coefficient.
+- **Tests.** `test_pqspark_gauss` checks the C++ bit for bit against the generator's vectors and draws 2 million
+  values at three widths (chi-square against D_{Z,sigma}). `ct_pqspark_gauss` is a dudect-style timing test
+  (Welch's t on cycle counts, two classes of inputs, or the output's magnitude for the sampler); on the 2.1 GHz
+  cloud Xeon every |t| was 1.3 or less (4.5 is the usual threshold; `results/ct_pqspark_gauss_*`).
+- **Cost.** About 0.85 microseconds per coefficient on that machine: +10 ms per prover attempt at 2-in-2-out
+  (70 to 80 ms, lowest of three runs), +4 ms for a mint, roughly +30 ms at 8-in-15-out. Verification is unchanged.

@@ -1,0 +1,64 @@
+name,param,runs,median_us,p90_us,mean_us
+build_set,N=32768 (H_c and digest for every coin),1,737204.9,737204.9,737204.9
+expand_keys,in=0 out=1 sets=0 threads=1,1,9052.6,9052.6,9052.6
+tx_prove,in=0 out=1 sets=0 threads=1,20,40349.9,106483.5,50737.7
+tx_prove_per_attempt,in=0 out=1 sets=0 threads=1,20,13310.4,13691.6,13274.4
+tx_verify,in=0 out=1 sets=0 threads=1,20,8728.7,8950.2,8724.8
+size,in=0 out=1 sets=0 threads=1,proof_bytes=15748 unpadded_mean=15662 unpadded_sd=5.6 unpadded_max=15674 mean_attempts=3.85 rej_len=0 rej_norm=0 hint_0=0.7940 hint_1=0.2060 hint_2=0.0000 hint_3plus=0.000000
+expand_keys,in=2 out=2 sets=1 threads=1,1,40718.0,40718.0,40718.0
+tx_prove,in=2 out=2 sets=1 threads=1,20,327640.7,860110.1,452022.5
+tx_prove_per_attempt,in=2 out=2 sets=1 threads=1,20,108342.4,110581.2,108855.9
+tx_verify,in=2 out=2 sets=1 threads=1,20,92333.9,93123.5,91916.4
+size,in=2 out=2 sets=1 threads=1,proof_bytes=42545 unpadded_mean=42367 unpadded_sd=17.5 unpadded_max=42405 mean_attempts=4.20 rej_len=0 rej_norm=0 hint_0=0.8530 hint_1=0.1470 hint_2=0.0000 hint_3plus=0.000000
+expand_keys,in=8 out=2 sets=1 threads=1,1,155964.9,155964.9,155964.9
+tx_prove,in=8 out=2 sets=1 threads=1,20,670670.1,1177883.3,705168.4
+tx_prove_per_attempt,in=8 out=2 sets=1 threads=1,20,235576.7,240385.0,219292.1
+tx_verify,in=8 out=2 sets=1 threads=1,20,190987.1,197061.6,176256.4
+size,in=8 out=2 sets=1 threads=1,proof_bytes=109851 unpadded_mean=109623 unpadded_sd=19.7 unpadded_max=109673 mean_attempts=3.35 rej_len=0 rej_norm=0 hint_0=0.9397 hint_1=0.0603 hint_2=0.0000 hint_3plus=0.000000
+expand_keys,in=8 out=15 sets=1 threads=1,1,146671.2,146671.2,146671.2
+tx_prove,in=8 out=15 sets=1 threads=1,20,1096634.8,3272584.0,1383698.9
+tx_prove_per_attempt,in=8 out=15 sets=1 threads=1,20,294992.0,359041.3,287541.9
+tx_verify,in=8 out=15 sets=1 threads=1,20,216695.5,295400.3,228997.6
+size,in=8 out=15 sets=1 threads=1,proof_bytes=145486 unpadded_mean=145298 unpadded_sd=14.0 unpadded_max=145320 mean_attempts=4.85 rej_len=0 rej_norm=0 hint_0=0.8879 hint_1=0.1121 hint_2=0.0000 hint_3plus=0.000000
+build_set,N=32768 (H_c and digest for every coin),1,462252.6,462252.6,462252.6
+expand_keys,in=0 out=1 sets=0 threads=1,1,5597.0,5597.0,5597.0
+tx_prove,in=0 out=1 sets=0 threads=1,20,24566.4,64517.1,31677.1
+tx_prove_per_attempt,in=0 out=1 sets=0 threads=1,20,8116.5,9155.5,8345.9
+tx_verify,in=0 out=1 sets=0 threads=1,20,5260.0,6007.9,5410.3
+size,in=0 out=1 sets=0 threads=1,proof_bytes=15748 unpadded_mean=15662 unpadded_sd=5.6 unpadded_max=15674 mean_attempts=3.85 rej_len=0 rej_norm=0 hint_0=0.7940 hint_1=0.2060 hint_2=0.0000 hint_3plus=0.000000
+expand_keys,in=2 out=2 sets=1 threads=1,1,24881.5,24881.5,24881.5
+tx_prove,in=2 out=2 sets=1 threads=1,20,210170.3,651252.1,301613.1
+tx_prove_per_attempt,in=2 out=2 sets=1 threads=1,20,70056.8,77820.8,70954.9
+tx_verify,in=2 out=2 sets=1 threads=1,20,57954.3,65341.8,59639.8
+size,in=2 out=2 sets=1 threads=1,proof_bytes=42545 unpadded_mean=42367 unpadded_sd=17.5 unpadded_max=42405 mean_attempts=4.20 rej_len=0 rej_norm=0 hint_0=0.8530 hint_1=0.1470 hint_2=0.0000 hint_3plus=0.000000
+expand_keys,in=8 out=2 sets=1 threads=1,1,105059.4,105059.4,105059.4
+tx_prove,in=8 out=2 sets=1 threads=1,20,514122.6,943039.8,619215.3
+tx_prove_per_attempt,in=8 out=2 sets=1 threads=1,20,187641.7,249432.3,196090.8
+tx_verify,in=8 out=2 sets=1 threads=1,20,145538.1,203790.7,161374.9
+size,in=8 out=2 sets=1 threads=1,proof_bytes=109851 unpadded_mean=109623 unpadded_sd=19.7 unpadded_max=109673 mean_attempts=3.35 rej_len=0 rej_norm=0 hint_0=0.9397 hint_1=0.0603 hint_2=0.0000 hint_3plus=0.000000
+expand_keys,in=8 out=15 sets=1 threads=1,1,174817.2,174817.2,174817.2
+tx_prove,in=8 out=15 sets=1 threads=1,20,1369834.0,3384155.0,1374991.1
+tx_prove_per_attempt,in=8 out=15 sets=1 threads=1,20,286478.0,298610.6,284043.8
+tx_verify,in=8 out=15 sets=1 threads=1,20,233605.5,242729.0,228956.2
+size,in=8 out=15 sets=1 threads=1,proof_bytes=145486 unpadded_mean=145298 unpadded_sd=14.0 unpadded_max=145320 mean_attempts=4.85 rej_len=0 rej_norm=0 hint_0=0.8879 hint_1=0.1121 hint_2=0.0000 hint_3plus=0.000000
+build_set,N=32768 (H_c and digest for every coin),1,501324.2,501324.2,501324.2
+expand_keys,in=0 out=1 sets=0 threads=1,1,5541.3,5541.3,5541.3
+tx_prove,in=0 out=1 sets=0 threads=1,20,24512.3,64775.5,30709.2
+tx_prove_per_attempt,in=0 out=1 sets=0 threads=1,20,8007.6,8715.9,8056.8
+tx_verify,in=0 out=1 sets=0 threads=1,20,5083.5,5738.2,5245.5
+size,in=0 out=1 sets=0 threads=1,proof_bytes=15748 unpadded_mean=15662 unpadded_sd=5.6 unpadded_max=15674 mean_attempts=3.85 rej_len=0 rej_norm=0 hint_0=0.7940 hint_1=0.2060 hint_2=0.0000 hint_3plus=0.000000
+expand_keys,in=2 out=2 sets=1 threads=1,1,24461.1,24461.1,24461.1
+tx_prove,in=2 out=2 sets=1 threads=1,20,230465.5,604151.5,306434.3
+tx_prove_per_attempt,in=2 out=2 sets=1 threads=1,20,72326.8,76821.8,72782.8
+tx_verify,in=2 out=2 sets=1 threads=1,20,58825.1,70023.8,60391.9
+size,in=2 out=2 sets=1 threads=1,proof_bytes=42545 unpadded_mean=42367 unpadded_sd=17.5 unpadded_max=42405 mean_attempts=4.20 rej_len=0 rej_norm=0 hint_0=0.8530 hint_1=0.1470 hint_2=0.0000 hint_3plus=0.000000
+expand_keys,in=8 out=2 sets=1 threads=1,1,99489.7,99489.7,99489.7
+tx_prove,in=8 out=2 sets=1 threads=1,20,720415.9,1226360.4,727723.7
+tx_prove_per_attempt,in=8 out=2 sets=1 threads=1,20,235866.6,246096.3,221990.3
+tx_verify,in=8 out=2 sets=1 threads=1,20,190496.0,208340.1,178706.3
+size,in=8 out=2 sets=1 threads=1,proof_bytes=109851 unpadded_mean=109623 unpadded_sd=19.7 unpadded_max=109673 mean_attempts=3.35 rej_len=0 rej_norm=0 hint_0=0.9397 hint_1=0.0603 hint_2=0.0000 hint_3plus=0.000000
+expand_keys,in=8 out=15 sets=1 threads=1,1,117517.8,117517.8,117517.8
+tx_prove,in=8 out=15 sets=1 threads=1,20,1063087.8,2645908.0,1127953.0
+tx_prove_per_attempt,in=8 out=15 sets=1 threads=1,20,223525.9,286256.0,232084.1
+tx_verify,in=8 out=15 sets=1 threads=1,20,172732.4,253463.4,180942.3
+size,in=8 out=15 sets=1 threads=1,proof_bytes=145486 unpadded_mean=145298 unpadded_sd=14.0 unpadded_max=145320 mean_attempts=4.85 rej_len=0 rej_norm=0 hint_0=0.8879 hint_1=0.1121 hint_2=0.0000 hint_3plus=0.000000

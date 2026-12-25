@@ -25,6 +25,10 @@ add_executable(test_pqspark tests/test_pqspark.cpp)
 target_link_libraries(test_pqspark bloom_lrs)
 target_compile_definitions(test_pqspark PRIVATE PQSPARK_VECTOR_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors")
 add_test(NAME pqspark COMMAND test_pqspark)
+add_executable(test_pqspark_gauss tests/test_pqspark_gauss.cpp)
+target_link_libraries(test_pqspark_gauss bloom_lrs)
+target_compile_definitions(test_pqspark_gauss PRIVATE PQSPARK_VECTOR_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors")
+add_test(NAME pqspark_gauss COMMAND test_pqspark_gauss)
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND) # independent decoder of the proof layout, on the same vectors
   add_test(NAME pqspark_layout_ref COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/pqspark_proof_ref.py)
@@ -38,3 +42,6 @@ target_link_libraries(bench_lrs bloom_lrs)
 
 add_executable(bench_pqspark bench/bench_pqspark.cpp)
 target_link_libraries(bench_pqspark bloom_lrs)
+
+add_executable(ct_pqspark_gauss bench/ct_pqspark_gauss.cpp)
+target_link_libraries(ct_pqspark_gauss bloom_lrs)

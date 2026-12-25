@@ -8,12 +8,12 @@
 #include <map>
 #include <memory>
 #include <mutex>
-#include <numbers>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
 
 #include "bloom/shake.h"
+#include "pqspark/gauss.h"
 
 namespace pqspark {
 namespace {
@@ -77,19 +77,7 @@ struct Xof { // SHAKE256 output read front to back as one byte stream
             if (v < m) return v;
         }
     }
-    double u01() { // uniform in (0, 1), prover only
-        uint8_t b[8];
-        take(b, 8);
-        uint64_t v;
-        std::memcpy(&v, b, 8);
-        return (double(v >> 11) + 0.5) * 0x1p-53;
-    }
-    // ponytail: rounded continuous Gaussian via Box-Muller, not constant time (as in the ring signature code);
-    // swap in a constant-time discrete sampler before production use.
-    int64_t gauss(double s) {
-        const double r = std::sqrt(-2 * std::log(u01())), th = 2 * std::numbers::pi * u01();
-        return std::llround(s * r * std::cos(th));
-    }
+    int64_t gauss(const gauss::Param& g) { return gauss::sample(*this, g); } // exact D_{Z,sigma}, constant time (gauss.h)
 };
 
 Hash shake256_32(const Bytes& in) { Hash h; bloom::Shake256(in).squeeze(h); return h; }
@@ -313,7 +301,7 @@ struct Shape {
     std::size_t n, m, beta, m1, ncm, m2, m2a, rows;
     Rq R;
     ShapeRow P;
-    double s1, sb, s2, se; // standard deviations, used by the prover's sampling only
+    gauss::Param g1, gb, g2, ge; // the prover's Gaussians, sigma^2 as exact rationals (spec: gamma^2 eta^2 alpha^2, ...)
     // Ajtai vector s1 = (s, nk, per input (delta, r, b, e, u_1..u_K, v), per output (b, r), carries), then the sign.
     std::size_t s() const { return 0; }
     std::size_t nk() const { return NS; }
@@ -351,11 +339,14 @@ Shape make_shape(std::size_t n, std::size_t m) {
     S.m2a = S.m2 - S.ncm; // A2 = [A2' | I]; the BDLOP rows act on the first m2a coordinates only
     S.rows = S.row_t() + 1;
     S.R = make_rq(sr.lvl);
-    const double alpha = std::sqrt(double((S.m1 - (K + 1) * n) * D + (K + 1) * n)); // bound on ||s1||
-    S.s1 = GAMMA1 * ETA * alpha;
-    S.sb = GAMMAB * KAPPA * std::sqrt(double(D));
-    S.s2 = GAMMA2 * ETA * std::sqrt(double(S.m2 * D));
-    S.se = GAMMAE * std::sqrt(337.0) * alpha;
+    const uint64_t alpha2 = (S.m1 - (K + 1) * n) * D + (K + 1) * n; // alpha^2, bound on ||s1||^2
+    // sigma_1 = 1.2 * 140 * alpha, sigma_b = 1.2 * 8 * sqrt(d), sigma_2 = 1.2 * 140 * sqrt(m2 d), sigma_e = sqrt(337) alpha
+    // (tools/gen_pqspark_shapes.py); 1.2^2 * 140^2 = 28224 and 1.2^2 * 8^2 * 64 = 147456/25.
+    static_assert(D == 64 && ETA == 140 && KAPPA == 8 && GAMMA1 == 1.2 && GAMMAB == 1.2 && GAMMA2 == 1.2 && GAMMAE == 1.0);
+    S.g1 = gauss::make_param(28224 * alpha2, 1);
+    S.gb = gauss::make_param(147456, 25);
+    S.g2 = gauss::make_param(28224 * S.m2 * D, 1);
+    S.ge = gauss::make_param(337 * alpha2, 1);
     return S;
 }
 
@@ -1070,7 +1061,7 @@ std::vector<uint8_t> prove(const TxStatement& st, const TxWitness& w, const Hash
             for (std::size_t c = 0; c < S.beta; c++) s1[S.car() + c][t] = (v >> c) & 1;
         }
     }
-    double enorm2 = 0; // ||e||^2 of the range-checked vector (all of s1)
+    uint64_t enorm2 = 0; // ||e||^2 of the range-checked vector (all of s1)
     for (auto& f : s1) for (auto c : f) {
         if (c > 1) throw std::invalid_argument("witness is not binary");
         enorm2 += c;
@@ -1082,8 +1073,7 @@ std::vector<uint8_t> prove(const TxStatement& st, const TxWitness& w, const Hash
     const ShapeRow& P = S.P;
     const int L = R.bits;
     const uint64_t mh = (R.q - 1) / P.gamma; // number of high parts of w
-    const double M3 = std::exp(0.5 * (1 / (GAMMA1 * GAMMA1) + 1 / (GAMMAB * GAMMAB) + 1 / (GAMMAE * GAMMAE)));
-    const double M2 = std::exp(1 / (2 * GAMMA2 * GAMMA2));
+    // ln M of the two rejection steps, 43/36 and 25/72, are constants in gauss_consts.h (static_assert above on gamma).
 
     for (unsigned attempt = 1;; attempt++) {
         if (stats) stats->attempts = attempt;
@@ -1148,7 +1138,7 @@ std::vector<uint8_t> prove(const TxStatement& st, const TxWitness& w, const Hash
 
         // ---- range proof: mask, R, response ----
         std::vector<int64_t> ye(RP);
-        for (auto& v : ye) v = rng.gauss(S.se);
+        for (auto& v : ye) v = rng.gauss(S.ge);
         std::vector<Poly> tye;
         for (std::size_t t = 0; t < NY; t++) {
             for (std::size_t c = 0; c < D; c++) xm[S.row_y(t)][c] = R.from_i(ye[t * D + c]);
@@ -1159,16 +1149,16 @@ std::vector<uint8_t> prove(const TxStatement& st, const TxWitness& w, const Hash
         C.draw_R(tr);
         const std::size_t rc = S.m1 * D;
         std::vector<int64_t> ve(RP, 0); // b R e, the signed shift
-        double vnorm2 = 0;
+        unsigned __int128 vnorm2 = 0;
         for (std::size_t j = 0; j < RP; j++) {
             const int8_t* row = &C.Rm[j * rc];
             int64_t acc = 0;
             for (std::size_t i = 0; i < S.m1; i++)
                 for (std::size_t t = 0; t < D; t++) acc += row[i * D + t] * int(s1[i][t]);
-            vnorm2 += double(acc) * double(acc);
+            vnorm2 += uint64_t(acc * acc); // |acc| <= m1 d < 2^16
             ve[j] = neg ? -acc : acc;
         }
-        if (vnorm2 > 337.0 * enorm2) { if (stats) stats->rej_shift++; continue; } // restart on a large range-proof shift (spec; probability < 2^-122)
+        if (vnorm2 > (unsigned __int128)337 * enorm2) { if (stats) stats->rej_shift++; continue; } // restart on a large range-proof shift (spec; probability < 2^-122)
         C.ze.resize(RP);
         for (std::size_t j = 0; j < RP; j++) C.ze[j] = ye[j] + ve[j];
 
@@ -1208,9 +1198,9 @@ std::vector<uint8_t> prove(const TxStatement& st, const TxWitness& w, const Hash
 
         // ---- quadratic proof (LNP22 Fig. 6): masks, garbage of the batched relation, challenge ----
         std::vector<int64_t> y1v((S.m1 + 1) * D), y2v(S.m2 * D);
-        for (std::size_t i = 0; i < S.m1 * D; i++) y1v[i] = rng.gauss(S.s1);
-        for (std::size_t i = S.m1 * D; i < y1v.size(); i++) y1v[i] = rng.gauss(S.sb);
-        for (auto& v : y2v) v = rng.gauss(S.s2);
+        for (std::size_t i = 0; i < S.m1 * D; i++) y1v[i] = rng.gauss(S.g1);
+        for (std::size_t i = S.m1 * D; i < y1v.size(); i++) y1v[i] = rng.gauss(S.gb);
+        for (auto& v : y2v) v = rng.gauss(S.g2);
         const std::vector<Poly> y1 = polys_of(R, y1v), y2 = polys_of(R, y2v);
         const std::vector<Poly> wv = ajtai(key, y1, y2), By2 = bdlop(key, y2);
         std::vector<Poly> ym(S.row_t()), sym(S.row_t()), sy1(S.m1 + 1);
@@ -1242,27 +1232,23 @@ std::vector<uint8_t> prove(const TxStatement& st, const TxWitness& w, const Hash
         // One joint bimodal step over (z1, z_b, z_e): every block's shift is b times a vector that does not
         // depend on b (soundness document, Lemma Z). z2 has its own step: s2 is fresh and symmetric each attempt.
         std::vector<int64_t> z1 = y1v, z2 = y2v;
-        double zv = 0, vv = 0;
+        // Integer inner products per block, then the acceptance probabilities in fixed point (gauss.h).
+        int64_t d1 = 0, db = 0, de = 0, d2 = 0;
+        uint64_t v1 = 0, vb = 0, vE = 0, v2 = 0;
         for (std::size_t i = 0; i <= S.m1; i++) {
             NttPoly t{};
             ntt_mul_acc(t, ch, R.ntt(x1[i]));
             const Poly p = R.intt(t);
-            const double s = i < S.m1 ? S.s1 : S.sb;
-            double a = 0, bq = 0;
+            int64_t& dd = i < S.m1 ? d1 : db;
+            uint64_t& vq = i < S.m1 ? v1 : vb;
             for (std::size_t tt = 0; tt < D; tt++) {
                 const int64_t v = R.centre(p[tt]);
                 z1[i * D + tt] += v;
-                a += double(z1[i * D + tt]) * double(v);
-                bq += double(v) * double(v);
+                dd += z1[i * D + tt] * v;
+                vq += uint64_t(v * v);
             }
-            zv += a / (s * s);
-            vv += bq / (s * s);
         }
-        for (std::size_t j = 0; j < RP; j++) {
-            zv += double(C.ze[j]) * double(ve[j]) / (S.se * S.se);
-            vv += double(ve[j]) * double(ve[j]) / (S.se * S.se);
-        }
-        double zv2 = 0, vv2 = 0;
+        for (std::size_t j = 0; j < RP; j++) { de += C.ze[j] * ve[j]; vE += uint64_t(ve[j] * ve[j]); }
         for (std::size_t i = 0; i < S.m2; i++) {
             NttPoly t{};
             ntt_mul_acc(t, ch, R.ntt(s2[i]));
@@ -1270,13 +1256,15 @@ std::vector<uint8_t> prove(const TxStatement& st, const TxWitness& w, const Hash
             for (std::size_t tt = 0; tt < D; tt++) {
                 const int64_t v = R.centre(p[tt]);
                 z2[i * D + tt] += v;
-                zv2 += double(z2[i * D + tt]) * double(v);
-                vv2 += double(v) * double(v);
+                d2 += z2[i * D + tt] * v;
+                v2 += uint64_t(v * v);
             }
         }
-        const double acc3 = 1 / (M3 * std::exp(-vv / 2) * std::cosh(zv));
-        const double acc2 = 1 / (M2 * std::exp(-vv2 / (2 * S.s2 * S.s2)) * std::cosh(zv2 / (S.s2 * S.s2)));
-        const bool ok3 = rng.u01() <= acc3, ok2 = rng.u01() <= acc2; // both draws are always made
+        const gauss::Block bj[3] = {{d1, v1, S.g1.invSigma2}, {db, vb, S.gb.invSigma2}, {de, vE, S.ge.invSigma2}};
+        const gauss::Block bz[1] = {{d2, v2, S.g2.invSigma2}};
+        const uint64_t a3 = gauss::bernoulli(rng, gauss::accept_prob(gauss::fx(gauss::LN_M3), bj, 3));
+        const uint64_t a2 = gauss::bernoulli(rng, gauss::accept_prob(gauss::fx(gauss::LN_M2), bz, 1));
+        const bool ok3 = a3 != 0, ok2 = a2 != 0; // both trials are always made
         if (stats) { stats->rej_joint += !ok3; stats->rej_z2 += !ok2; }
         if (!ok3 || !ok2) continue;
         // The verifier's norm checks hold except with small probability; restart rather than emit a proof that fails.
