@@ -36,24 +36,24 @@ uint8_t get_byte(const std::array<uint64_t, 25>& s, std::size_t i) { return uint
 
 } // namespace
 
-Shake128::Shake128(std::span<const uint8_t> in) {
+Shake::Shake(std::span<const uint8_t> in, std::size_t rate_) : rate(rate_), pos(rate_) {
     std::size_t i = 0;
     for (uint8_t v : in) {
         xor_byte(s, i++, v);
-        if (i == RATE) { keccak_f(s); i = 0; }
+        if (i == rate) { keccak_f(s); i = 0; }
     }
     xor_byte(s, i, 0x1f);
-    xor_byte(s, RATE - 1, 0x80);
+    xor_byte(s, rate - 1, 0x80);
 }
 
-void Shake128::squeeze(std::span<uint8_t> out) {
+void Shake::squeeze(std::span<uint8_t> out) {
     for (uint8_t& o : out) {
-        if (pos == RATE) { keccak_f(s); pos = 0; }
+        if (pos == rate) { keccak_f(s); pos = 0; }
         o = get_byte(s, pos++);
     }
 }
 
-uint32_t Shake128::uniform_mod(uint32_t m) {
+uint32_t Shake::uniform_mod(uint32_t m) {
     const int bytes = m <= 0x10000 ? 2 : 4;
     const uint64_t range = uint64_t(1) << (8 * bytes);
     const uint64_t limit = range - range % m; // accept below a multiple of m: unbiased

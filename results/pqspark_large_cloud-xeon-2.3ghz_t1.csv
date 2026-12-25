@@ -1,0 +1,12 @@
+name,param,runs,median_us,p90_us,mean_us
+build_set,N=32768 (H_c and digest for every coin),1,416349.1,416349.1,416349.1
+expand_keys,in=2 out=8 sets=1 threads=1,1,31033.1,31033.1,31033.1
+tx_prove,in=2 out=8 sets=1 threads=1,10,427928.6,1212158.1,377621.1
+tx_prove_per_attempt,in=2 out=8 sets=1 threads=1,10,86582.7,114361.7,90491.0
+tx_verify,in=2 out=8 sets=1 threads=1,10,67736.2,97774.1,73598.3
+size,in=2 out=8 sets=1 threads=1,proof_bytes=56812 unpadded_mean=56653 unpadded_sd=14.2 unpadded_max=56683 mean_attempts=4.20 rej_len=0 rej_norm=0 hint_0=0.9174 hint_1=0.0826 hint_2=0.0000 hint_3plus=0.000000
+expand_keys,in=8 out=16 sets=1 threads=1,1,104055.4,104055.4,104055.4
+tx_prove,in=8 out=16 sets=1 threads=1,10,758320.7,4391621.1,959433.9
+tx_prove_per_attempt,in=8 out=16 sets=1 threads=1,10,197031.3,207661.0,195570.1
+tx_verify,in=8 out=16 sets=1 threads=1,10,151563.7,158419.9,149965.9
+size,in=8 out=16 sets=1 threads=1,proof_bytes=143489 unpadded_mean=143312 unpadded_sd=12.3 unpadded_max=143331 mean_attempts=5.00 rej_len=0 rej_norm=0 hint_0=0.8912 hint_1=0.1088 hint_2=0.0000 hint_3plus=0.000000

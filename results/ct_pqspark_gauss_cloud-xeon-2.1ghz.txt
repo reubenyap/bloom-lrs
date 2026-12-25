@@ -1,0 +1,5 @@
+    class 0: 791 cycles mean, class 1: 791 cycles mean; |t| = 0.53  exp_neg: t = 0 vs random t in [0, 130)
+    class 0: 3161 cycles mean, class 1: 3162 cycles mean; |t| = 0.20  accept_prob: zero vs random blocks
+    class 0: 1801 cycles mean, class 1: 1802 cycles mean; |t| = 0.03  sample, sigma = 76.8: |x| below vs above the median
+    class 0: 1635 cycles mean, class 1: 1636 cycles mean; |t| = 1.28  sample, sigma = 23758.8: |x| below vs above the median
+no leak detected
