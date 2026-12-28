@@ -1,0 +1,208 @@
+#include "bloom/application.h"
+#include "bloom/lrs.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <set>
+#include <stdexcept>
+#include <system_error>
+#include <utility>
+
+#include <sys/random.h>
+#include <unistd.h>
+
+namespace bloom::app {
+namespace {
+
+using View = std::span<const std::uint8_t>;
+using Header = std::array<std::uint8_t, 8>;
+// Magic, format version, object kind, fixed profile, reserved.
+constexpr Header wallet_header{'B', 'L', 'R', 'S', 1, 1, 1, 0};
+constexpr Header ring_header  {'B', 'L', 'R', 'S', 1, 2, 1, 0};
+constexpr Header sig_header   {'B', 'L', 'R', 'S', 1, 3, 1, 0};
+constexpr std::size_t width = 2 * D; // Set I has n = nB = 2.
+static_assert(tag_size == 2 * width);
+constexpr std::size_t length_offset = sig_header.size() + tag_size;
+constexpr std::size_t proof_offset = length_offset + 4;
+static_assert(2 * width == PublicKey{}.size());
+
+const PublicParams& profile() {
+    // Public setup, fixed locally by both programs. No parameter negotiation from input.
+    static const auto pp = setup(make_params(1, 1, true), Seed{'B', 'L', 'R', 'S', 1});
+    return pp;
+}
+
+void randomize(Seed& seed) {
+    if (::getentropy(seed.data(), seed.size()) != 0)
+        throw std::system_error(errno, std::generic_category(), "getentropy");
+}
+
+// Limit the lifetime of the wrapper's own secrets. This cannot clear copies in the research core.
+void clear_bytes(std::span<std::uint8_t> bytes) {
+    volatile std::uint8_t* p = bytes.data();
+    for (std::size_t i = 0; i < bytes.size(); ++i) p[i] = 0;
+}
+
+struct SigningRandomness {
+    Seed bytes{};
+    ~SigningRandomness() { clear_bytes(bytes); }
+};
+
+bool matches(View bytes, const Header& header) {
+    return bytes.size() >= header.size() && std::equal(header.begin(), header.end(), bytes.begin());
+}
+
+Bytes frame(const Header& header, std::size_t total) {
+    Bytes out(total);
+    std::copy(header.begin(), header.end(), out.begin());
+    return out;
+}
+
+void pack(std::span<const std::uint16_t> coefficients, std::span<std::uint8_t> bytes) {
+    if (bytes.size() != 2 * coefficients.size()) throw std::logic_error("Unexpected coefficient count");
+    for (std::size_t i = 0; i < coefficients.size(); ++i) {
+        bytes[2 * i] = std::uint8_t(coefficients[i]);
+        bytes[2 * i + 1] = std::uint8_t(coefficients[i] >> 8);
+    }
+}
+
+bool unpack(View bytes, std::span<std::uint16_t> coefficients) {
+    if (bytes.size() != 2 * coefficients.size()) return false;
+    for (std::size_t i = 0; i < coefficients.size(); ++i) {
+        const auto c = std::uint16_t(bytes[2 * i] | (bytes[2 * i + 1] << 8));
+        if (c >= P) return false;
+        coefficients[i] = c;
+    }
+    return true;
+}
+
+} // namespace
+
+struct SigningKey::Material {
+    Seed seed{};
+    KeyPair pair;
+    ~Material() {
+        clear_bytes(seed);
+        clear_bytes(pair.sk.s);
+    }
+};
+
+SigningKey::SigningKey(std::unique_ptr<Material> key) : key_(std::move(key)) {
+    key_->pair = keygen(profile(), key_->seed);
+}
+
+SigningKey::SigningKey(SigningKey&&) noexcept = default;
+SigningKey& SigningKey::operator=(SigningKey&&) noexcept = default;
+SigningKey::~SigningKey() = default;
+
+const SigningKey::Material& SigningKey::material() const {
+    if (!key_) throw std::logic_error("Signing key was moved");
+    return *key_;
+}
+
+SigningKey SigningKey::generate() {
+    auto key = std::make_unique<Material>();
+    randomize(key->seed);
+    return SigningKey(std::move(key));
+}
+
+SigningKey SigningKey::restore(View backup) {
+    if (backup.size() != wallet_size || !matches(backup, wallet_header))
+        throw std::invalid_argument("Invalid wallet backup");
+    auto key = std::make_unique<Material>();
+    std::copy(backup.begin() + wallet_header.size(), backup.end(), key->seed.begin());
+    return SigningKey(std::move(key));
+}
+
+Bytes SigningKey::backup() const {
+    const auto& seed = material().seed;
+    auto out = frame(wallet_header, wallet_size);
+    std::copy(seed.begin(), seed.end(), out.begin() + wallet_header.size());
+    return out;
+}
+
+PublicKey SigningKey::public_key() const {
+    PublicKey out;
+    pack(material().pair.pk, out);
+    return out;
+}
+
+struct PreparedRing::State {
+    Ring ring;
+    Seed digest;
+};
+
+PreparedRing::PreparedRing(std::shared_ptr<const State> state) : state_(std::move(state)) {}
+
+PreparedRing PreparedRing::from_keys(std::span<const PublicKey> keys) {
+    if (keys.size() != ring_size) throw std::invalid_argument("Expected 512 public keys");
+    auto state = std::make_shared<State>();
+    state->ring.nd = width;
+    state->ring.coeffs.resize(ring_size * width);
+    std::set<PublicKey> seen;
+    for (std::size_t i = 0; i < ring_size; ++i) {
+        auto point = std::span(state->ring.coeffs).subspan(i * width, width);
+        if (!unpack(keys[i], point) || keys[i] == PublicKey{})
+            throw std::invalid_argument("Invalid public key");
+        if (!seen.insert(keys[i]).second) throw std::invalid_argument("Duplicate public key");
+    }
+    state->digest = ring_digest(state->ring);
+    return PreparedRing(std::move(state));
+}
+
+PreparedRing PreparedRing::decode(View encoded) {
+    if (encoded.size() != ring_bytes || !matches(encoded, ring_header))
+        throw std::invalid_argument("Invalid ring encoding");
+    std::vector<PublicKey> keys(ring_size);
+    auto payload = encoded.subspan(ring_header.size());
+    for (auto& key : keys) {
+        std::copy_n(payload.begin(), key.size(), key.begin());
+        payload = payload.subspan(key.size());
+    }
+    return from_keys(keys);
+}
+
+Bytes PreparedRing::encode() const {
+    auto out = frame(ring_header, ring_bytes);
+    pack(state_->ring.coeffs, std::span(out).subspan(ring_header.size()));
+    return out;
+}
+
+Bytes PreparedRing::sign(std::size_t index, const SigningKey& key, const Bytes& message) const {
+    const auto& pair = key.material().pair;
+    const auto& ring = state_->ring;
+    if (index >= ring_size || !std::equal(pair.pk.begin(), pair.pk.end(), ring.coeffs.begin() + index * width))
+        throw std::invalid_argument("Signing key does not match ring position");
+
+    SigningRandomness rnd;
+    randomize(rnd.bytes);
+    const auto sig = bloom::sign(profile(), ring, state_->digest, index, pair.sk, message, rnd.bytes);
+    if (sig.proof.empty() || sig.proof.size() > max_signature_bytes - proof_offset)
+        throw std::length_error("Proof outside the demo profile");
+    auto out = frame(sig_header, proof_offset + sig.proof.size());
+    pack(sig.tag, std::span(out).subspan(sig_header.size(), tag_size));
+    for (unsigned i = 0; i < 4; ++i) out[length_offset + i] = std::uint8_t(sig.proof.size() >> (8 * i));
+    std::copy(sig.proof.begin(), sig.proof.end(), out.begin() + proof_offset);
+    return out;
+}
+
+std::optional<VerifiedTag> PreparedRing::verify(const Bytes& message, View encoded) const {
+    if (encoded.size() <= proof_offset || encoded.size() > max_signature_bytes || !matches(encoded, sig_header))
+        return std::nullopt;
+    std::uint32_t size = 0;
+    for (unsigned i = 0; i < 4; ++i) size |= std::uint32_t(encoded[length_offset + i]) << (8 * i);
+    if (size != encoded.size() - proof_offset) return std::nullopt;
+
+    const auto tag = encoded.subspan(sig_header.size(), tag_size);
+    Signature sig;
+    sig.tag.resize(width);
+    if (!unpack(tag, sig.tag)) return std::nullopt;
+    sig.proof.assign(encoded.begin() + proof_offset, encoded.end());
+    if (!bloom::verify(profile(), state_->ring, state_->digest, message, sig)) return std::nullopt;
+
+    std::array<std::uint8_t, tag_size> value;
+    std::copy(tag.begin(), tag.end(), value.begin());
+    return VerifiedTag(value);
+}
+
+} // namespace bloom::app

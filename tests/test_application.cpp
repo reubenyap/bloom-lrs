@@ -1,0 +1,91 @@
+// Application-level round trips using only the installed API. All seeds here are public test data.
+#include <bloom/application.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <stdexcept>
+#include <vector>
+
+using namespace bloom::app;
+
+#define CHECK(expr) do { if (!(expr)) throw std::runtime_error("failed: " #expr); } while (false)
+
+static bool invalid(auto operation) {
+    try { operation(); }
+    catch (const std::invalid_argument&) { return true; }
+    return false;
+}
+
+static Bytes fixture(std::size_t id) {
+    Bytes bytes{'B', 'L', 'R', 'S', 1, 1, 1, 0};
+    bytes.resize(8 + 32);
+    bytes[8] = std::uint8_t(id);
+    bytes[9] = std::uint8_t(id >> 8);
+    return bytes;
+}
+
+int main() try {
+    const auto signer = SigningKey::restore(fixture(1));
+    CHECK(signer.backup() == fixture(1));
+    auto backup = signer.backup();
+    backup[4] = 2; // unsupported version
+    CHECK(invalid([&] { (void)SigningKey::restore(backup); }));
+    backup = signer.backup();
+    backup.pop_back();
+    CHECK(invalid([&] { (void)SigningKey::restore(backup); }));
+
+    std::vector<PublicKey> keys;
+    for (std::size_t i = 1; i <= ring_size; ++i)
+        keys.push_back(SigningKey::restore(fixture(i)).public_key());
+    const auto ring = PreparedRing::from_keys(keys);
+    auto encoded = ring.encode();
+    CHECK(encoded.size() == ring_bytes);
+    CHECK(std::equal(keys.front().begin(), keys.front().end(), encoded.begin() + 8));
+    const auto decoded = PreparedRing::decode(encoded);
+    CHECK(decoded.encode() == encoded);
+    encoded.push_back(0);
+    CHECK(invalid([&] { (void)PreparedRing::decode(encoded); }));
+
+    // Move the signer in the caller's vector. The original snapshot must remain usable.
+    std::swap(keys.front(), keys.back());
+    const auto reordered = PreparedRing::from_keys(keys);
+    const Bytes msg{'a', 0, 0xff};
+    const auto sig = ring.sign(0, signer, msg);
+    const auto tag = decoded.verify(msg, sig);
+    CHECK(tag && tag->bytes().size() == 256);
+    CHECK(!reordered.verify(msg, sig));
+    const auto moved = reordered.sign(ring_size - 1, signer, msg);
+    CHECK(reordered.verify(msg, moved) == tag);
+    CHECK(invalid([&] { (void)reordered.sign(0, signer, msg); }));
+    CHECK(invalid([&] { (void)ring.sign(ring_size, signer, msg); }));
+
+    // Header fields, tag, proof length and proof all belong to the encoded signature.
+    CHECK(sig.size() > 8 + 256 + 4 && sig.size() <= max_signature_bytes);
+    CHECK(std::equal(tag->bytes().begin(), tag->bytes().end(), sig.begin() + 8));
+    for (auto offset : {0, 4, 5, 6, 7, 8, 8 + 256, 8 + 256 + 4}) {
+        auto changed = sig;
+        changed[offset] ^= 1;
+        CHECK(!decoded.verify(msg, changed));
+    }
+    auto truncated = sig;
+    truncated.pop_back();
+    CHECK(!decoded.verify(msg, truncated));
+    auto trailing = sig;
+    trailing.push_back(0);
+    CHECK(!decoded.verify(msg, trailing));
+
+    keys.front() = keys.back();
+    CHECK(invalid([&] { (void)PreparedRing::from_keys(keys); }));
+    keys.front().fill(0);
+    CHECK(invalid([&] { (void)PreparedRing::from_keys(keys); }));
+    keys.front().fill(0xff);
+    CHECK(invalid([&] { (void)PreparedRing::from_keys(keys); }));
+    keys.erase(keys.begin());
+    CHECK(invalid([&] { (void)PreparedRing::from_keys(keys); }));
+    return 0;
+} catch (const std::exception& e) {
+    std::fprintf(stderr, "%s\n", e.what());
+    return 1;
+}
