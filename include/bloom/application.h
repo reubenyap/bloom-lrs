@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <iosfwd>
 #include <memory>
 #include <optional>
 #include <span>
@@ -68,10 +69,13 @@ public:
     PreparedRing(const PreparedRing&) = default;
     PreparedRing& operator=(const PreparedRing&) = default;
 
-    // Both factories copy the keys in order. Wrong size, malformed
+    // All factories own the keys in order. Wrong size, malformed
     // encodings, zero keys and duplicates throw std::invalid_argument.
     static PreparedRing from_keys(std::span<const PublicKey> keys);
     static PreparedRing decode(std::span<const std::uint8_t> encoded);
+    // Read one binary ring with the default stream exception mask. Requires EOF, never seeks.
+    // Device errors throw std::ios_base::failure.
+    static PreparedRing read(std::istream& input);
     [[nodiscard]] Bytes encode() const;
 
     // Returns the complete encoded signature. A mismatched key or index throws std::invalid_argument.
@@ -83,7 +87,7 @@ public:
                                                    std::span<const std::uint8_t> signature) const;
 
 private:
-    static PreparedRing prepare(std::vector<PublicKey> keys);
+    static PreparedRing prepare(auto key_at);
     struct State;
     explicit PreparedRing(std::shared_ptr<const State> state);
     std::shared_ptr<const State> state_;

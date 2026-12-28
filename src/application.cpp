@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <istream>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
@@ -134,39 +135,59 @@ struct PreparedRing::State {
 
 PreparedRing::PreparedRing(std::shared_ptr<const State> state) : state_(std::move(state)) {}
 
-PreparedRing PreparedRing::from_keys(std::span<const PublicKey> keys) {
-    if (keys.size() != ring_size) throw std::invalid_argument("Wrong number of public keys");
-    return prepare({keys.begin(), keys.end()});
-}
-
-PreparedRing PreparedRing::prepare(std::vector<PublicKey> keys) {
+PreparedRing PreparedRing::prepare(auto key_at) {
     auto state = std::make_shared<State>();
     state->ring.nd = width;
     state->ring.coeffs.resize(ring_size * width);
+
+    // Each input key may be overwritten on the next read. Only keep views into the final ring.
+    std::array<std::span<const uint16_t>, ring_size> keys;
     for (std::size_t i = 0; i < ring_size; ++i) {
         auto point = std::span(state->ring.coeffs).subspan(i * width, width);
-        if (!unpack(keys[i], point) || keys[i] == PublicKey{})
+        const View key = key_at(i);
+        if (!unpack(key, point) || std::ranges::equal(key, PublicKey{}))
             throw std::invalid_argument("Invalid public key");
+        keys[i] = point;
     }
 
-    // Check duplicates in the disposable copy after preserving the caller's ring order.
-    std::sort(keys.begin(), keys.end());
-    if (std::adjacent_find(keys.begin(), keys.end()) != keys.end())
+    // Sorting views leaves the digest and the signer's position in the original order.
+    std::ranges::sort(keys, std::ranges::lexicographical_compare);
+    if (std::ranges::adjacent_find(keys, std::ranges::equal) != keys.end())
         throw std::invalid_argument("Duplicate public key");
     state->digest = ring_digest(state->ring);
     return PreparedRing(std::move(state));
 }
 
+PreparedRing PreparedRing::from_keys(std::span<const PublicKey> keys) {
+    if (keys.size() != ring_size) throw std::invalid_argument("Wrong number of public keys");
+    return prepare([&](std::size_t i) -> View { return keys[i]; });
+}
+
 PreparedRing PreparedRing::decode(View encoded) {
     if (encoded.size() != ring_bytes || !matches(encoded, ring_header))
         throw std::invalid_argument("Invalid ring encoding");
-    std::vector<PublicKey> keys(ring_size);
-    auto payload = encoded.subspan(header_size);
-    for (auto& key : keys) {
-        std::copy_n(payload.begin(), key.size(), key.begin());
-        payload = payload.subspan(key.size());
-    }
-    return prepare(std::move(keys));
+    constexpr auto size = PublicKey{}.size();
+    return prepare([&](std::size_t i) { return encoded.subspan(header_size + i * size, size); });
+}
+
+PreparedRing PreparedRing::read(std::istream& input) {
+    auto read_exact = [&](std::span<std::uint8_t> bytes) {
+        input.read(reinterpret_cast<char*>(bytes.data()), bytes.size());
+        if (input.bad()) throw std::ios_base::failure("Cannot read ring");
+        if (!input) throw std::invalid_argument("Truncated ring");
+    };
+    Header header;
+    read_exact(header);
+    if (header != ring_header) throw std::invalid_argument("Invalid ring header");
+
+    PublicKey key;
+    auto ring = prepare([&](std::size_t) -> View {
+        read_exact(key);
+        return key;
+    });
+    if (input.peek() != std::istream::traits_type::eof()) throw std::invalid_argument("Trailing ring data");
+    if (input.bad()) throw std::ios_base::failure("Cannot read ring");
+    return ring;
 }
 
 Bytes PreparedRing::encode() const {
