@@ -42,9 +42,13 @@ int main() try {
     const auto ring = PreparedRing::from_keys(keys);
     auto encoded = ring.encode();
     CHECK(encoded.size() == ring_bytes);
-    CHECK(std::equal(keys.front().begin(), keys.front().end(), encoded.begin() + 8));
+    for (std::size_t i = 0; i < keys.size(); ++i)
+        CHECK(std::equal(keys[i].begin(), keys[i].end(), encoded.begin() + 8 + i * keys[i].size()));
     const auto decoded = PreparedRing::decode(encoded);
     CHECK(decoded.encode() == encoded);
+    auto duplicate = encoded;
+    std::copy(keys.back().begin(), keys.back().end(), duplicate.begin() + 8);
+    CHECK(invalid([&] { (void)PreparedRing::decode(duplicate); }));
     encoded.push_back(0);
     CHECK(invalid([&] { (void)PreparedRing::decode(encoded); }));
 

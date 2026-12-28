@@ -14,21 +14,28 @@ namespace bloom::app {
 
 using Bytes = std::vector<std::uint8_t>;
 using PublicKey = std::array<std::uint8_t, 256>;
-inline constexpr std::size_t ring_size = 512;
-inline constexpr std::size_t wallet_size = 8 + 32;
-inline constexpr std::size_t ring_bytes = 8 + ring_size * PublicKey{}.size();
-inline constexpr std::size_t tag_size = 256;
-inline constexpr std::size_t max_signature_bytes = 8 + tag_size + 4 + 65536;
 
+// Profile 1 uses the same encoded width for a tag and a public key.
+inline constexpr std::size_t ring_size = 512;
+inline constexpr std::size_t tag_size = PublicKey{}.size();
+inline constexpr std::size_t header_size = 8;
+inline constexpr std::size_t wallet_size = header_size + 32;
+inline constexpr std::size_t ring_bytes = header_size + ring_size * PublicKey{}.size();
+inline constexpr std::size_t signature_prefix_size = header_size + tag_size + sizeof(std::uint32_t);
+inline constexpr std::size_t max_signature_bytes = signature_prefix_size + 65536;
+
+// Move-only. Do not move or destroy a key while an operation is using it.
 class SigningKey {
 public:
-    // Generation and signing use the OS entropy source and throw on failure.
+    // Generation and signing throw std::system_error if OS randomness fails.
     static SigningKey generate();
+    // Copies the seed. Invalid backup format throws std::invalid_argument.
     static SigningKey restore(std::span<const std::uint8_t> backup);
     SigningKey(SigningKey&&) noexcept;
     SigningKey& operator=(SigningKey&&) noexcept;
     ~SigningKey();
 
+    // The caller owns this unencrypted copy of the secret seed.
     [[nodiscard]] Bytes backup() const;
     [[nodiscard]] PublicKey public_key() const;
 
@@ -43,7 +50,7 @@ private:
 // Tags compare across ordered snapshots of this profile. The node owns spent state.
 class VerifiedTag {
 public:
-    // The view is valid only while the owning tag is alive.
+    // The view borrows this tag. Keep it alive while reading the bytes.
     std::span<const std::uint8_t> bytes() const & { return value_; }
     std::span<const std::uint8_t> bytes() const && = delete;
     bool operator==(const VerifiedTag&) const = default;
@@ -54,22 +61,29 @@ private:
     std::array<std::uint8_t, tag_size> value_;
 };
 
-// An immutable, owned snapshot of the ordered public keys and their locally computed digest.
-// Invalid backups, rings, and signing inputs throw std::invalid_argument.
+// Copies share an immutable snapshot and its digest. Concurrent reads are supported.
+// Configure the low-level fold thread count before starting concurrent operations.
 class PreparedRing {
 public:
     PreparedRing(const PreparedRing&) = default;
     PreparedRing& operator=(const PreparedRing&) = default;
+
+    // Both factories copy the keys in order. Wrong size, malformed
+    // encodings, zero keys and duplicates throw std::invalid_argument.
     static PreparedRing from_keys(std::span<const PublicKey> keys);
     static PreparedRing decode(std::span<const std::uint8_t> encoded);
     [[nodiscard]] Bytes encode() const;
 
+    // Returns the complete encoded signature. A mismatched key or index throws std::invalid_argument.
     [[nodiscard]] Bytes sign(std::size_t index, const SigningKey& key, const Bytes& message) const;
-    // A malformed or invalid signature yields no tag. Local failures propagate as exceptions.
+
+    // Borrows the input for this call only. Invalid signatures yield no tag.
+    // Local failures propagate as exceptions.
     [[nodiscard]] std::optional<VerifiedTag> verify(const Bytes& message,
                                                    std::span<const std::uint8_t> signature) const;
 
 private:
+    static PreparedRing prepare(std::vector<PublicKey> keys);
     struct State;
     explicit PreparedRing(std::shared_ptr<const State> state);
     std::shared_ptr<const State> state_;
