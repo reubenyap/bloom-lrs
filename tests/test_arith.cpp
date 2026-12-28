@@ -4,7 +4,7 @@
 #include <cstdio>
 #include <string>
 
-#include "bloom/arith.h"
+#include "bloom/lrs.h"
 #include "bloom/shake.h"
 
 using namespace bloom;
@@ -51,6 +51,21 @@ int main() {
     Shake128 y(in);
     y.squeeze(out);
     assert(hex(std::span(out).subspan(168)) == "635b9775fc9cb1027c1e431756302e109614ff269d8415f43b504fbdff98605f");
+
+    // Compare the streamed digest to the old byte encoding around 168-byte rate boundaries.
+    for (std::size_t n : {1, 81, 82, 83, 165, 166, 167, 512}) {
+        Ring ring{1, {}};
+        std::vector<uint8_t> encoded{'r', 'i', 'n', 'g'};
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto c = uint16_t(1 + (i * 997) % (P - 1));
+            ring.coeffs.push_back(c);
+            encoded.push_back(uint8_t(c));
+            encoded.push_back(uint8_t(c >> 8));
+        }
+        Seed expected;
+        Shake128(encoded).squeeze(expected);
+        assert(ring_digest(ring) == expected);
+    }
 
     Shake128 x(abc);
     for (int i = 0; i < 1000; i++) assert(x.uniform_mod(P) < P && x.uniform_mod(Q) < Q);

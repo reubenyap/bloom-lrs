@@ -531,10 +531,8 @@ KeyPair keygen(const PublicParams& pp, const Seed& rnd) {
 
 Seed ring_digest(const Ring& ring) {
     std::vector<uint8_t> in = {'r', 'i', 'n', 'g'};
-    in.reserve(4 + ring.coeffs.size() * 2);
-    for (auto c : ring.coeffs) { in.push_back(uint8_t(c)); in.push_back(uint8_t(c >> 8)); }
     Seed d;
-    Shake128(in).squeeze(d);
+    Shake128(in, ring.coeffs).squeeze(d);
     return d;
 }
 
