@@ -6,6 +6,12 @@
 #include "bloom/lrs.h"
 #include "bloom/shake.h"
 
+#include <algorithm>
+#include <array>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+
 using namespace bloom;
 
 static int failures = 0;
@@ -25,14 +31,48 @@ static Ring make_ring(const PublicParams& pp, const std::vector<std::pair<std::s
     return ring;
 }
 
+// Replay the fixed profile-1 signature without calling sign(). See vectors/README.md.
+static void check_reference_signature() {
+    const auto path = std::filesystem::path(__FILE__).parent_path() / "vectors/set1-k1.sig";
+    std::ifstream file(path, std::ios::binary);
+    std::array<uint8_t, 19942> bytes;
+    if (!file.read(reinterpret_cast<char*>(bytes.data()), bytes.size()) || file.peek() != EOF) {
+        std::fprintf(stderr, "Missing or wrong-sized reference signature: %s\n", path.string().c_str());
+        ++failures;
+        return;
+    }
+
+    // Check the exact header and length of this fixture. The tag is 128 little-endian words.
+    constexpr uint8_t header[] = {'B', 'L', 'R', 'S', 1, 3, 1, 0};
+    constexpr uint8_t length[] = {0xda, 0x4c, 0, 0}; // 19,674 proof bytes
+    CHECK(std::equal(std::begin(header), std::end(header), bytes.begin()));
+    CHECK(std::equal(std::begin(length), std::end(length), bytes.begin() + 264));
+    Signature sig;
+    for (std::size_t i = 8; i < 264; i += 2)
+        sig.tag.push_back(uint16_t(bytes[i] | (bytes[i + 1] << 8)));
+    sig.proof.assign(bytes.begin() + 268, bytes.end());
+
+    const auto pp = setup(make_params(1, 1, true), Seed{'B', 'L', 'R', 'S', 1});
+    Ring ring{pp.prm.n * D, {}};
+    for (unsigned i = 1; i <= 512; ++i) {
+        const auto key = keygen(pp, seed_of(uint8_t(i), uint8_t(i >> 8)));
+        ring.coeffs.insert(ring.coeffs.end(), key.pk.begin(), key.pk.end());
+    }
+    const auto digest = ring_digest(ring);
+    const std::vector<uint8_t> msg = {'B', 'L', 0, 'O', 'M'};
+    CHECK(verify(pp, ring, digest, msg, sig));
+    CHECK(!verify(pp, ring, digest, {'B', 'L'}, sig));
+    std::rotate(ring.coeffs.begin(), ring.coeffs.begin() + ring.nd, ring.coeffs.end());
+    CHECK(!verify(pp, ring, ring_digest(ring), msg, sig));
+}
+
 int main(int argc, char** argv) {
     const unsigned max_k = argc > 1 ? unsigned(std::atoi(argv[1])) : 2;
     const std::vector<uint8_t> msg = {'h', 'i'}, msg2 = {'h', 'o'};
+    if (max_k >= 1) check_reference_signature();
     for (int set : {0, 1, 2}) {
         for (unsigned k = 0; k <= max_k; k++) {
-            if (set != 1 && k > 1) continue; // other sets only differ in m and n; keep the run short
             for (bool sec128 : {false, true}) {
-                if (sec128 && k > 0) continue;
                 const PublicParams pp = setup(make_params(set, k, sec128), seed_of(7));
                 const KeyPair alice = keygen(pp, seed_of(1)), bob = keygen(pp, seed_of(2));
                 const std::size_t N = pp.prm.N(), ia = N / 3, ib = N - 1;
