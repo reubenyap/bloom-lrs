@@ -59,6 +59,11 @@ int main() try {
     const auto sig = ring.sign(0, signer, msg);
     const auto tag = decoded.verify(msg, sig);
     CHECK(tag && tag->bytes().size() == 256);
+    // The proof reader must respect the bounds of a signature embedded in a larger message.
+    Bytes packet{0xff};
+    packet.insert(packet.end(), sig.begin(), sig.end());
+    packet.push_back(0xff);
+    CHECK(decoded.verify(msg, std::span(packet).subspan(1, sig.size())) == tag);
     CHECK(!reordered.verify(msg, sig));
     const auto moved = reordered.sign(ring_size - 1, signer, msg);
     CHECK(reordered.verify(msg, moved) == tag);

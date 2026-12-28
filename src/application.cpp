@@ -1,5 +1,5 @@
 #include "bloom/application.h"
-#include "bloom/lrs.h"
+#include "proof_io.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -183,14 +183,15 @@ Bytes PreparedRing::sign(std::size_t index, const SigningKey& key, const Bytes& 
 
     SigningRandomness rnd;
     randomize(rnd.bytes);
-    const auto sig = bloom::sign(profile(), ring, state_->digest, index, pair.sk, message, rnd.bytes);
-    if (sig.proof.empty() || sig.proof.size() > max_signature_bytes - signature_prefix_size)
+    auto sig = detail::sign_with_prefix(profile(), ring, state_->digest, index, pair.sk, message,
+                                        rnd.bytes, frame(sig_header, signature_prefix_size));
+    auto out = std::move(sig.proof);
+    if (out.size() <= signature_prefix_size || out.size() > max_signature_bytes)
         throw std::length_error("Proof outside the demo profile");
-    auto out = frame(sig_header, signature_prefix_size + sig.proof.size());
     pack(sig.tag, std::span(out).subspan(header_size, tag_size));
-    for (unsigned i = 0; i < sizeof(std::uint32_t); ++i)
-        out[length_offset + i] = std::uint8_t(sig.proof.size() >> (8 * i));
-    std::copy(sig.proof.begin(), sig.proof.end(), out.begin() + signature_prefix_size);
+    const auto size = std::uint32_t(out.size() - signature_prefix_size);
+    for (unsigned i = 0; i < sizeof(size); ++i)
+        out[length_offset + i] = std::uint8_t(size >> (8 * i));
     return out;
 }
 
@@ -203,11 +204,10 @@ std::optional<VerifiedTag> PreparedRing::verify(const Bytes& message, View encod
     if (size != encoded.size() - signature_prefix_size) return std::nullopt;
 
     const auto tag = encoded.subspan(header_size, tag_size);
-    Signature sig;
-    sig.tag.resize(width);
-    if (!unpack(tag, sig.tag)) return std::nullopt;
-    sig.proof.assign(encoded.begin() + signature_prefix_size, encoded.end());
-    if (!bloom::verify(profile(), state_->ring, state_->digest, message, sig)) return std::nullopt;
+    std::vector<std::uint16_t> coefficients(width);
+    if (!unpack(tag, coefficients)) return std::nullopt;
+    const detail::SignatureView sig{coefficients, encoded.subspan(signature_prefix_size)};
+    if (!detail::verify_view(profile(), state_->ring, state_->digest, message, sig)) return std::nullopt;
 
     std::array<std::uint8_t, tag_size> value;
     std::copy(tag.begin(), tag.end(), value.begin());
