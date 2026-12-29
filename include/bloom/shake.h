@@ -12,6 +12,7 @@ public:
     explicit Shake128(std::span<const uint8_t> input); // absorbs all input, then pads
     void squeeze(std::span<uint8_t> out);
     uint32_t uniform_mod(uint32_t m); // rejection sampling, m <= 2^32 - 1
+    ~Shake128();
 
 private:
     static constexpr std::size_t RATE = 168;

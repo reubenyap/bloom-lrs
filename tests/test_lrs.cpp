@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <stdexcept>
 
+#include "../src/wipe.h"
 #include "bloom/lrs.h"
 #include "bloom/shake.h"
 
@@ -14,6 +15,25 @@ static int failures = 0;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #x); failures++; } } while (0)
 
 static Seed seed_of(uint8_t a, uint8_t b = 0) { Seed s{}; s[0] = a; s[1] = b; return s; }
+
+static void check_cleanup() {
+    // Inspect live storage after the guard goes out of scope.
+    std::vector<uint8_t> bytes;
+    bytes.reserve(32);
+    {
+        detail::WipeOnExit clear(bytes);
+        bytes.resize(32, 0xff);
+    }
+    CHECK(bytes == std::vector<uint8_t>(32));
+
+    Poly p;
+    p.fill(42);
+    try {
+        detail::WipeOnExit clear(p);
+        throw std::runtime_error("test");
+    } catch (const std::runtime_error&) {}
+    CHECK(p == Poly{});
+}
 
 // Ring of N keys: real key pairs at `real` positions, uniform pseudo-random public keys elsewhere
 // (indistinguishable from real ones under kMLWE, and verification never looks at secrets).
@@ -28,6 +48,7 @@ static Ring make_ring(const PublicParams& pp, const std::vector<std::pair<std::s
 }
 
 int main(int argc, char** argv) {
+    check_cleanup();
     const unsigned max_k = argc > 1 ? unsigned(std::atoi(argv[1])) : 2;
     const std::vector<uint8_t> msg = {'h', 'i'}, msg2 = {'h', 'o'};
     for (int set : {0, 1, 2}) {
