@@ -36,8 +36,10 @@ static void check_gaussian() {
     // Force every proposal to fail. Both final draws must run even on rejection.
     struct Stream {
         std::size_t bytes = 0;
+        Shake128* tail = nullptr;
         void squeeze(std::span<uint8_t> b) {
-            std::ranges::fill(b, 0xff);
+            if (tail && bytes >= 128 * 52) tail->squeeze(b);
+            else std::ranges::fill(b, 0xff);
             bytes += b.size();
         }
     } stream;
@@ -45,6 +47,14 @@ static void check_gaussian() {
     CHECK(stream.bytes == 128 * 52);
     CHECK(!accept(stream, b1, b2, b3));
     CHECK(stream.bytes == 128 * 52 + 48);
+
+    // Only the worker underfills. The caller still draws its known-good block.
+    Shake128 tail(seed_of(42));
+    Stream mixed{0, &tail};
+    std::array<int64_t, 128> pair;
+    CHECK(!sample(mixed, w1, pair, 3));
+    CHECK(mixed.bytes == 2 * 128 * 52);
+    CHECK(pair[64] == -1157 && pair[127] == -247);
 }
 
 static void check_cleanup() {
@@ -106,6 +116,16 @@ int main(int argc, char** argv) {
                 CHECK(!verify(pp, ring, dg, msg2, s1)); // wrong message
                 CHECK(link(s1, s2));                   // same key, different messages
                 CHECK(!link(s1, s3));                  // different keys
+                if (set == 1 && k == 2) { // parallel fold and uneven Gaussian partitions
+                    for (unsigned threads : {1, 2, 3, 8}) {
+                        set_signing_threads(threads);
+                        SignStats stats;
+                        const auto sig = sign(pp, ring, dg, ia, alice.sk, msg, seed_of(9, 1), &stats);
+                        CHECK(sig.tag == s1.tag && sig.proof == s1.proof);
+                        CHECK(stats.attempts == st.attempts);
+                    }
+                    set_signing_threads(0);
+                }
                 // The last selector wraps from 63 to 0 as the previous digit advances.
                 if (set == 1 && k == 1) {
                     for (std::size_t pos : {0, 63, 64}) {

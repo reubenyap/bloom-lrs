@@ -7,9 +7,12 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
+#include <future>
 #include <initializer_list>
 #include <span>
 #include <stdexcept>
+#include <vector>
 
 namespace bloom::gaussian {
 
@@ -114,15 +117,17 @@ struct Width {
     }
 };
 
+inline constexpr std::size_t block_size = 64, proposals = 128;
+
 // Fixed number of proposals per 64 coefficients. Keep the first 64 accepted
 // values by scanning every destination. An underfilled block invalidates the attempt.
 [[nodiscard]] inline uint64_t sample(auto& rng, const Width& p, std::span<int64_t> out) {
-    if (out.size() % 64) throw std::invalid_argument("expected whole Gaussian blocks");
+    if (out.size() % block_size) throw std::invalid_argument("expected whole Gaussian blocks");
     uint64_t full = ~uint64_t(0);
     std::ranges::fill(out, 0);
-    for (std::size_t start = 0; start < out.size(); start += 64) {
+    for (std::size_t start = 0; start < out.size(); start += block_size) {
         uint64_t count = 0;
-        for (int i = 0; i < 128; ++i) {
+        for (std::size_t i = 0; i < proposals; ++i) {
             const Fx u = uniform(rng);
             uint64_t y = 0;
             for (const Fx& cut : CDT) y -= lt_mask(u, cut); // weight exp(-y^2/8) for y >= 0
@@ -143,12 +148,49 @@ struct Width {
             const auto t = from_rat(4 * x * x - p.variance * y * y, p.inv8);
             const uint64_t keep = opaque(lt_mask(uniform(rng), exp_neg(t))) & (0 - valid);
             const uint64_t value = ((x ^ (0 - sign)) + sign) & opaque(keep);
-            for (uint64_t j = 0; j < 64; ++j)
+            for (uint64_t j = 0; j < block_size; ++j)
                 out[start + j] |= int64_t(value & opaque(0 - uint64_t(count == j)));
             count += keep & 1;
         }
-        full &= 0 - uint64_t(count >= 64);
+        full &= 0 - uint64_t(count >= block_size);
     }
+    return full;
+}
+
+// Only the caller advances SHAKE. Give each worker its exact slice of the serial
+// stream, then sample the last slice directly while the workers finish.
+[[nodiscard]] inline uint64_t sample(auto& rng, const Width& p, std::span<int64_t> out, unsigned threads) {
+    constexpr std::size_t bytes_per_block = proposals * (24 + 4 + 24);
+    const auto blocks = out.size() / block_size;
+    const auto t = std::min<std::size_t>(threads, blocks);
+    if (t <= 1 || out.size() % block_size) return sample(rng, p, out);
+
+    struct Stream {
+        std::span<const uint8_t> bytes;
+        void squeeze(std::span<uint8_t> dst) {
+            if (dst.size() > bytes.size()) throw std::logic_error("Gaussian stream exhausted");
+            std::memcpy(dst.data(), bytes.data(), dst.size());
+            bytes = bytes.subspan(dst.size());
+        }
+    };
+    const auto split = blocks * (t - 1) / t;
+    std::vector<uint8_t> bytes(split * bytes_per_block);
+    detail::WipeOnExit clear(bytes);
+    std::vector<std::future<uint64_t>> jobs; // joined before bytes are wiped, even on exception
+    jobs.reserve(t - 1);
+    for (std::size_t i = 0; i < t - 1; ++i) {
+        const auto first = blocks * i / t, count = blocks * (i + 1) / t - first;
+        auto chunk = std::span(bytes).subspan(first * bytes_per_block, count * bytes_per_block);
+        rng.squeeze(chunk);
+        auto slice = out.subspan(first * block_size, count * block_size);
+        jobs.push_back(std::async(std::launch::async, [input = Stream{chunk}, slice, &p]() mutable {
+            const auto ok = sample(input, p, slice);
+            if (!input.bytes.empty()) throw std::logic_error("Unused Gaussian stream bytes");
+            return ok;
+        }));
+    }
+    uint64_t full = sample(rng, p, out.subspan(split * block_size));
+    for (auto& job : jobs) full &= job.get();
     return full;
 }
 

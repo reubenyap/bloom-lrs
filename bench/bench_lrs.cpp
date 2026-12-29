@@ -1,5 +1,5 @@
 // End-to-end LRS benchmark. Prints CSV: name,param,runs,median_us,p90_us,mean_us
-// Usage: bench_lrs [max_k=3] [set=1] [sec128=0] [runs=20] [fold_threads=1]
+// Usage: bench_lrs [max_k=3] [set=1] [sec128=0] [runs=20] [threads=1]
 // Rings hold uniform pseudo-random public keys plus the signer's real key (verification never sees secrets).
 #include <algorithm>
 #include <chrono>
@@ -31,7 +31,8 @@ int main(int argc, char** argv) {
     const int set = argc > 2 ? std::atoi(argv[2]) : 1;
     const bool sec128 = argc > 3 && std::atoi(argv[3]);
     const int runs = argc > 4 ? std::atoi(argv[4]) : 20;
-    const unsigned threads = argc > 5 ? unsigned(std::atoi(argv[5])) : 1;
+    const unsigned threads = argc > 5 ? std::max(1, std::atoi(argv[5])) : 1;
+    set_signing_threads(threads);
     set_fold_threads(threads);
     std::puts("name,param,runs,median_us,p90_us,mean_us");
     for (unsigned k = 0; k <= max_k; k++) {
