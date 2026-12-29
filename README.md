@@ -12,7 +12,7 @@ with correctness tests. Research code: not constant time, not audited.
 cmake -S . -B build
 cmake --build build -j
 ctest --test-dir build                 # or ./build/test_lrs 3 for rings up to 32,768 keys
-./build/bench_lrs 5 1 0 20 1           # max k, set, sec128, runs, fold threads; CSV on stdout
+./build/bench_lrs 5 1 0 20 1           # max k, set, sec128, runs, threads (sign and verify)
 ./build/bench_kernels 21               # fold kernel alone, single- and multi-threaded
 ```
 
@@ -71,6 +71,20 @@ across two messages does not reveal the key.
   (hashing 512 MB per signature at N = 2^21 would dominate everything else). `ring_digest` also refuses rings
   holding a key with a coefficient >= p or the zero key; `verify` trusts the digest it is given, so a verifier must
   compute it itself from the ring it holds.
+
+## Parallel signing
+
+Signing uses one thread by default. Call `bloom::set_signing_threads(4)` on the
+signing thread to use up to four threads including the caller. Each sign call
+has its own budget, capped at the reported hardware concurrency. Ring folding
+and Gaussian sampling use it in turn. The small range mask stays serial.
+
+The setting persists on the calling thread. Pass `1` to force serial signing or
+`0` to restore serial sampling and the existing `set_fold_threads` setting.
+Verification still follows `set_fold_threads`. The benchmark sets both limits.
+
+The caller draws the same SHAKE bytes in the same order at every setting.
+Workers process disjoint blocks. Their input buffer is wiped after they finish.
 
 ## Signer hardening
 
