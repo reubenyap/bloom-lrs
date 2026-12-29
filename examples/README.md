@@ -104,7 +104,7 @@ Treat local exceptions separately from a verification result of `std::nullopt`.
 
 ## Experimental file format
 
-All integers are unsigned little-endian. Every file below starts with eight
+File headers and lengths use unsigned little-endian integers. Every file starts with eight
 bytes. Bytes 0–3 are ASCII `BLRS`, byte 4 is version 1, byte 5 is the kind,
 byte 6 is profile 1, and byte 7 is zero. Unknown headers and trailing bytes
 are rejected. No signature can select a different parameter set.
@@ -113,13 +113,43 @@ are rejected. No signature can select a different parameter set.
 | --- | --- | --- |
 | 1 • wallet backup | 32-byte secret key-generation seed | 40 |
 | 2 • public ring | Exactly 512 ordered public keys, no duplicates | 131,080 |
-| 3 • signature | 256-byte tag, 4-byte proof length, then that many bytes from the existing proof codec | 268 + proof length |
+| 3 • signature | 256-byte tag, 4-byte proof length, then that many proof bytes | 268 + proof length |
 
-A public key or tag contains 128 16-bit coefficients in the core's order,
-each below 65,437. Public keys must be nonzero. The proof length is between
-1 and 65,536 bytes inclusive, with proof validity checked by the core.
-The signature contains no signer position, ring digest or signing key.
+A public key or tag contains two consecutive polynomials, each with coefficients
+0 through 63 in order. Each coefficient is a little-endian unsigned 16-bit
+integer below 65,437. Public keys must be nonzero. The ring digest is the first
+32 bytes of SHAKE128 over ASCII `ring` followed by the ordered key bytes
+(omit the header). The signature contains no signer position, ring digest or signing key.
 
 Profile 1 fixes Set I, `k = 1`, `sec128 = true` and a public setup seed starting
 with hex `42 4c 52 53 01` followed by 27 zero bytes. This exercises a recursive
 configuration. It makes no deployment or security-level recommendation.
+
+### Version 1, profile 1 proof
+
+The proof starts at byte offset 268. Its length must be 1 to 65,536 bytes
+inclusive and match the remaining file size. Read the fields below as one
+continuous bitstream, least significant bit first within each byte and each
+integer. Only the last byte may have padding, and its unused high bits must
+be zero. Each proof polynomial stores 64 unsigned 32-bit coefficients in
+index order, each below 4,294,564,873, with the omissions shown for `h`.
+
+| Field in wire order | Encoding |
+| --- | --- |
+| `tA` | 21 polynomials |
+| `tb_ty` | 1 sign commitment followed by 4 mask commitments, one polynomial each |
+| `z3` | 256 signed Rice values with K = 9 |
+| `tw`, `tg` | 1 polynomial followed by 4 polynomials |
+| `h` | 4 polynomials, each omitting indices 0 and 32 (restore both as zero) |
+| `tv` | 2 polynomials, `t` then `v` |
+| `cseed` | 32 successive 8-bit values |
+| `z1` | 1,152 signed Rice values with K = 12 |
+| `z2` | 3,968 signed Rice values with K = 13 |
+
+For a signed Rice value with magnitude `a`, write `a >> K` one bits (at most
+48), a zero bit, then the low K bits of `a`. Append a sign bit only for a
+nonzero magnitude (1 for negative, 0 for positive).
+
+Readers require an exact version and profile match. Signers may produce
+different proofs for the same message. The [historical signature](../tests/vectors/README.md)
+must still verify under this version and profile.

@@ -24,3 +24,22 @@ The 19,942 bytes are the header `42 4c 52 53 01 03 01 00`, 128 little-endian
 16-bit tag coefficients, a little-endian 32-bit proof length and 19,674 raw
 proof bytes. The file's SHA-256 is
 `6c31791a522eca083d8871795b82f6d5bb712fb434d3179f0cfca2c2ee5f0f27`.
+
+## Current signer and wallet
+
+Using the same inputs, [test_lrs](../test_lrs.cpp) checks the ring digest,
+the current raw proof and the historical tag. [test_application](../test_application.cpp)
+restores the same 512 keys and checks key 1, the complete ring file and key 1's
+verified tag. The tests compare the first 32 bytes of SHAKE128 for each large
+byte string. Wallet signatures still use fresh randomness.
+
+To replay a fresh static wallet's output on a shared-library node, run these
+commands from the repository root with a new output directory.
+
+```sh
+EXPORT_CASE=wallet-output sh tests/installed.sh
+BUILD_SHARED_LIBS=ON sh tests/installed.sh wallet-output
+```
+
+Only the public ring, binary message, signature and expected tag are exported.
+CI runs each of the three nodes on all three wallets' outputs.
