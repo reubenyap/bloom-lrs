@@ -46,6 +46,14 @@ struct Rows {
 
 // ---------- small helpers ----------
 
+// All ones at the selected position, zero elsewhere. Keep the mask opaque
+// to GCC/Clang so the full scans below stay scans.
+uint32_t selection_mask(std::size_t position, std::size_t selected) {
+    uint32_t mask = 0u - uint32_t(position == selected);
+    __asm__ __volatile__("" : "+r"(mask));
+    return mask;
+}
+
 Poly const_poly(uint32_t v) { Poly p{}; p[0] = v; return p; }
 Poly poly_of(const int64_t* v) { Poly p; for (std::size_t i = 0; i < D; i++) p[i] = from_int(v[i]); return p; }
 Poly poly_of(const uint32_t* v) { Poly p; std::memcpy(p.data(), v, sizeof p); return p; }
@@ -666,11 +674,6 @@ Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std
 
     Shake128 rng = signing_rng(rnd, base.st, index, sk);
 
-    // Selectors: index = x_1 (N/d~) + ... + x_k d + x_{k+1}.
-    std::vector<std::size_t> sel(k + 1);
-    for (std::size_t i = 0; i < k; i++) sel[i] = (index / (N >> (3 * (i + 1)))) % DT;
-    sel[k] = index % D;
-
     Ctx C(pp);
     C.uq = lift_tag(sig.tag);
     const Poly one = const_poly(1);
@@ -682,7 +685,12 @@ Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std
         PolyVec x1(m1, Poly{}), xm(rw.msg(), Poly{});
         WipeOnExit clear_x1(x1), clear_xm(xm);
         for (std::size_t i = 0; i < m; i++) x1[i] = poly_scale(s[i], b);
-        for (std::size_t i = 0; i <= k; i++) x1[m + i][sel[i]] = b;
+        // Write every selector slot. The first k digits are base 8, the last is base 64.
+        for (std::size_t i = 0; i <= k; i++) {
+            const auto digit = i == k ? index % D : (index / (N >> (3 * (i + 1)))) % DT;
+            for (std::size_t t = 0; t < (i == k ? D : DT); t++)
+                x1[m + i][t] = b & selection_mask(t, digit);
+        }
         xm[rw.sign()] = const_poly(b);
 
         std::vector<int64_t> s2v(m2 * D);
@@ -732,10 +740,15 @@ Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std
             std::vector<uint16_t> T = fold_step(C.phi0, ring.coeffs, ring.nd); // columns of T_1, length D
             for (std::size_t j = 0; j < k; j++) {
                 const std::size_t M = N >> (3 * (j + 1)); // columns of T_{j+1}
-                Poly w;
-                for (std::size_t t = 0; t < D; t++) w[t] = T[(index % M) * D + t];
-                xm[rw.w(j)] = poly_scale(w, b);
-                tw.push_back(poly_add(Bs2[rw.w(j)], xm[rw.w(j)]));
+                // Read all M columns in order, retaining only column index % M.
+                const auto selected = index % M;
+                auto& w = xm[rw.w(j)];
+                for (std::size_t col = 0; col < M; col++) {
+                    const auto mask = selection_mask(col, selected);
+                    for (std::size_t t = 0; t < D; t++) w[t] |= T[col * D + t] & mask;
+                }
+                w = poly_scale(w, b);
+                tw.push_back(poly_add(Bs2[rw.w(j)], w));
                 tr.absorb(uint8_t(20 + j), PolyVec{tw.back()});
                 if (j + 1 < k) {
                     C.phis.push_back(C.draw_phis(tr, j + 1));

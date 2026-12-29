@@ -74,6 +74,16 @@ int main(int argc, char** argv) {
                 CHECK(!verify(pp, ring, dg, msg2, s1)); // wrong message
                 CHECK(link(s1, s2));                   // same key, different messages
                 CHECK(!link(s1, s3));                  // different keys
+                // The last selector wraps from 63 to 0 as the previous digit advances.
+                if (set == 1 && k == 1) {
+                    for (std::size_t pos : {0, 63, 64}) {
+                        const Ring placed = make_ring(pp, {{pos, &alice}});
+                        const auto digest = ring_digest(placed);
+                        const auto sig = sign(pp, placed, digest, pos, alice.sk, msg, seed_of(11));
+                        CHECK(verify(pp, placed, digest, msg, sig));
+                        CHECK(link(s1, sig));
+                    }
+                }
                 Signature bad = s1;
                 bad.proof[bad.proof.size() / 2] ^= 4;
                 CHECK(!verify(pp, ring, dg, msg, bad));

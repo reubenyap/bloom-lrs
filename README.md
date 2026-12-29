@@ -72,6 +72,17 @@ across two messages does not reveal the key.
   holding a key with a coefficient >= p or the zero key; `verify` trusts the digest it is given, so a verifier must
   compute it itself from the ring it holds.
 
+## Signer hardening
+
+The low-level `sign` call requires a nonzero binary key of the expected length.
+It writes each selector slot and reads each folded column in order, using masks
+to select the signer's position. This adds one sequential pass per fold.
+
+Scope guards clear seed inputs, expanded keys and the main signing masks on return,
+retry or exception. SHAKE clears its state on destruction. The mask and wipe helpers
+use GCC/Clang compiler barriers. Callers still own the seeds and secret keys they
+pass in or receive. Cleanup does not cover every intermediate, register or stack copy.
+
 ## Known shortcuts (benchmark-grade, not production)
 
 - Gaussian sampling rounds a Box-Muller sample; not constant time and only statistically close to D_s.
