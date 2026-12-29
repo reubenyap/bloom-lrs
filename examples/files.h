@@ -13,6 +13,12 @@ namespace demo {
 
 inline constexpr std::size_t max_message_bytes = 1024 * 1024;
 
+inline bloom::app::PreparedRing read_ring(const char* path) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) throw std::runtime_error(std::string("Cannot open ") + path);
+    return bloom::app::PreparedRing::read(file);
+}
+
 // Read one extra byte to distinguish a complete file from an oversized prefix.
 // Oversized signatures count as invalid, while other oversized inputs are local errors.
 inline std::optional<bloom::app::Bytes> read_bounded(const char* path, std::size_t limit) {

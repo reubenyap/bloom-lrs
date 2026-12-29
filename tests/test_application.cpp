@@ -5,7 +5,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <sstream>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 using namespace bloom::app;
@@ -46,11 +48,27 @@ int main() try {
         CHECK(std::equal(keys[i].begin(), keys[i].end(), encoded.begin() + 8 + i * keys[i].size()));
     const auto decoded = PreparedRing::decode(encoded);
     CHECK(decoded.encode() == encoded);
+    auto read_ring = [](const Bytes& bytes) {
+        std::istringstream input(std::string(bytes.begin(), bytes.end()));
+        return PreparedRing::read(input);
+    };
+    const auto streamed = read_ring(encoded);
+    CHECK(streamed.encode() == encoded); // stream has already been destroyed
+    auto short_ring = encoded;
+    short_ring.pop_back();
+    CHECK(invalid([&] { read_ring(short_ring); }));
+    CHECK(invalid([&] { read_ring({'B', 'L'}); }));
+    auto bad_header = encoded;
+    bad_header[0] = 0;
+    CHECK(invalid([&] { read_ring(bad_header); }));
+
     auto duplicate = encoded;
     std::copy(keys.back().begin(), keys.back().end(), duplicate.begin() + 8);
     CHECK(invalid([&] { (void)PreparedRing::decode(duplicate); }));
+    CHECK(invalid([&] { read_ring(duplicate); }));
     encoded.push_back(0);
     CHECK(invalid([&] { (void)PreparedRing::decode(encoded); }));
+    CHECK(invalid([&] { read_ring(encoded); }));
 
     // Move the signer in the caller's vector. The original snapshot must remain usable.
     std::swap(keys.front(), keys.back());
@@ -59,6 +77,7 @@ int main() try {
     const auto sig = ring.sign(0, signer, msg);
     const auto tag = decoded.verify(msg, sig);
     CHECK(tag && tag->bytes().size() == 256);
+    CHECK(streamed.verify(msg, sig) == tag);
     // The proof reader must respect the bounds of a signature embedded in a larger message.
     Bytes packet{0xff};
     packet.insert(packet.end(), sig.begin(), sig.end());

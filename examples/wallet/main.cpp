@@ -58,7 +58,7 @@ int main(int argc, char** argv) try {
     } else if (argc == 7 && std::string_view(argv[1]) == "sign") {
         const auto index = parse_index(argv[4]);
         const auto key = SigningKey::restore(demo::read_file(argv[2], wallet_size));
-        const auto ring = PreparedRing::decode(demo::read_file(argv[3], ring_bytes));
+        const auto ring = demo::read_ring(argv[3]);
         const auto message = demo::read_file(argv[5], demo::max_message_bytes);
         write_new(argv[6], ring.sign(index, key, message));
     } else {

@@ -73,8 +73,12 @@ find_package(bloom_lrs CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE bloom::lrs)
 ```
 
-For the wallet, restore a `SigningKey`, decode the public snapshot with
-`PreparedRing::decode`, and call `ring.sign(index, key, message)`. Signing checks
+Both demos use `PreparedRing::read(input)` on a binary stream containing exactly
+one ring. It reads one key at a time without seeking, and requires EOF after
+the last key. Use `PreparedRing::decode(bytes)` for a ring already in memory.
+The snapshot retains the ordered coefficients and digest after the input closes.
+
+For the wallet, restore a `SigningKey` and call `ring.sign(index, key, message)`. Signing checks
 that the key matches the requested position. Both generation and signing
 obtain fresh randomness from the OS and propagate errors. The backup contains
 the original key-generation seed. Restoring it uses the same keygen algorithm.
