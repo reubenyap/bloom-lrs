@@ -2,26 +2,11 @@
 #undef NDEBUG
 #include <cassert>
 #include <cstdio>
-#include <string>
 
 #include "bloom/lrs.h"
-#include "bloom/shake.h"
+#include "hex.h"
 
 using namespace bloom;
-
-static std::string hex(std::span<const uint8_t> b) {
-    std::string s;
-    char t[3];
-    for (uint8_t v : b) { std::snprintf(t, sizeof t, "%02x", v); s += t; }
-    return s;
-}
-
-static std::string shake_hex(std::span<const uint8_t> in, std::size_t n) {
-    std::vector<uint8_t> out(n);
-    Shake128 x(in);
-    x.squeeze(out);
-    return hex(out);
-}
 
 static Poly random_poly(Shake128& x) {
     Poly a;
