@@ -6,30 +6,46 @@ A portable C++20 implementation and benchmark suite for the BLOOM-based lattice 
 Status: complete sign / verify / link for parameter sets 0, I and II at both proof-system security levels,
 with correctness tests. Research code: not constant time, not audited.
 
+## Wallet and node demo
+
+Run `sh tests/installed.sh` from the repository root for an end-to-end check. It installs
+the library, moves the installation, and builds two independent C++ projects. The wallet
+restores test keys and signs binary messages. The node verifies the signatures without
+the keys and returns a linkability tag only on success.
+
+See [the walkthrough and file formats](examples/README.md) and the
+[application header](include/bloom/application.h). This experimental profile uses
+512 keys and unencrypted test backups. Never use it for real funds.
+
 ## Build, test, benchmark
 
 ```sh
-cmake -S . -B build
+cmake -S . -B build -DBLOOM_LRS_BUILD_BENCHMARKS=ON
 cmake --build build -j
 ctest --test-dir build                 # or ./build/test_lrs 3 for rings up to 32,768 keys
 ./build/bench_lrs 5 1 0 20 1           # max k, set, sec128, runs, threads (sign and verify)
 ./build/bench_kernels 21               # fold kernel alone, single- and multi-threaded
 ```
 
-No dependencies beyond a C++20 compiler (GCC or Clang; uses `unsigned __int128`). The Spark baseline
-(Grootle and Chaum proofs from a pinned Firo commit) is under `baseline/firo/`.
+The CMake build requires CMake 3.22+, system threads, and GCC or Clang with C++20 and
+`unsigned __int128` support. Benchmarks are opt-in. The application API defaults to on
+when `getentropy()` is available. The demos target macOS and Linux.
+The Spark baseline (Grootle and Chaum proofs from a pinned Firo commit) is under `baseline/firo/`.
 
-## API
+## Low-level research API
 
 ```cpp
 #include "bloom/lrs.h"
 auto pp   = bloom::setup(bloom::make_params(/*set*/ 1, /*k*/ 4), seed);  // N = 64 * 8^k keys
-auto kp   = bloom::keygen(pp, rnd);                                     // Set I: pk 256 B, sk 128 B
+auto kp   = bloom::keygen(pp, rnd);                                     // Set I: pk 256 B, sk 1,024 B unpacked
 auto dg   = bloom::ring_digest(ring);                                   // once per ring
 auto sig  = bloom::sign(pp, ring, dg, my_index, kp.sk, msg, rnd);
 bool ok   = bloom::verify(pp, ring, dg, msg, sig);
 bool same = bloom::link(sig, other);                                    // tag (key image) equality
 ```
+
+Set I has 1,024 secret bits. The current vector stores one byte per bit. A packed key would use
+128 bytes, but this API has no packed key import or export function.
 
 ## Protocol layout
 
