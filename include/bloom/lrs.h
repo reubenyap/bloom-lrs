@@ -58,6 +58,11 @@ struct Signature {
 
 struct SignStats { unsigned attempts = 0; }; // rejection-sampling restarts, for benchmarks
 
+// Limit sampling and folding together for subsequent sign() calls on this thread.
+// Includes the caller. 1 forces serial signing, 0 restores the default (serial
+// sampling and the existing set_fold_threads setting). Does not affect verify().
+void set_signing_threads(unsigned n);
+
 // index: position of the signer's key in the ring; rnd: fresh random bytes. The prover's randomness is hedged
 // (derived from rnd, sk and the whole statement), so a repeated rnd does not leak the key.
 Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std::size_t index, const SecretKey& sk,

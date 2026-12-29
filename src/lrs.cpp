@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
+#include <thread>
 #include <string_view>
 #include <utility>
 
@@ -18,6 +19,8 @@ namespace bloom {
 namespace {
 
 using detail::WipeOnExit;
+
+thread_local unsigned signing_threads = 0;
 
 constexpr std::size_t DT = 8;            // d~, selector length for levels 1..k
 constexpr std::size_t L = 8;             // challenges per recursion level, L * DT = D
@@ -625,6 +628,10 @@ Seed ring_digest(const Ring& ring) {
     return d;
 }
 
+void set_signing_threads(unsigned n) {
+    signing_threads = n <= 1 ? n : std::min(n, std::max(1u, std::thread::hardware_concurrency()));
+}
+
 Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std::size_t index, const SecretKey& sk,
                const std::vector<uint8_t>& msg, const Seed& rnd, SignStats* stats) {
     const Params& P = pp.prm;
@@ -639,6 +646,7 @@ Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std
     sig.tag = mod_p(matvec(pp.Bh, P.nB, m, s.data()));
     const Transcript base = statement(pp, digest, sig.tag, msg);
 
+    const unsigned threads = signing_threads;
     const gaussian::Width width1(P.s1sq), width2(P.s2sq), width3(P.s3sq);
     Shake128 rng = signing_rng(rnd, base.st, index, sk);
 
@@ -705,7 +713,7 @@ Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std
         C.phis.clear();
         if (k > 0) {
             C.draw_phi0(tr);
-            std::vector<uint16_t> T = fold_step(C.phi0, ring.coeffs, ring.nd); // columns of T_1, length D
+            std::vector<uint16_t> T = fold_step(C.phi0, ring.coeffs, ring.nd, threads); // columns of T_1, length D
             for (std::size_t j = 0; j < k; j++) {
                 const std::size_t M = N >> (3 * (j + 1)); // columns of T_{j+1}
                 // Read all M columns in order, retaining only column index % M.
@@ -720,7 +728,7 @@ Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std
                 tr.absorb(uint8_t(20 + j), PolyVec{tw.back()});
                 if (j + 1 < k) {
                     C.phis.push_back(C.draw_phis(tr, j + 1));
-                    T = fold_step(C.phis.back(), T, D);
+                    T = fold_step(C.phis.back(), T, D, threads);
                 }
             }
             C.Tk = std::move(T);
@@ -750,8 +758,8 @@ Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std
         // Quadratic proof (LNP22 Fig. 6 with BLOOM's bimodal rejection on both z1 and z2).
         std::vector<int64_t> y1v(m1 * D), y2v(m2 * D);
         WipeOnExit clear_y1v(y1v), clear_y2v(y2v);
-        full &= gaussian::sample(rng, width1, y1v);
-        full &= gaussian::sample(rng, width2, y2v);
+        full &= gaussian::sample(rng, width1, y1v, threads);
+        full &= gaussian::sample(rng, width2, y2v, threads);
         auto y1 = polys_of(y1v);
         WipeOnExit clear_y1(y1);
         auto y2 = polys_of(y2v);
