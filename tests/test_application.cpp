@@ -1,5 +1,6 @@
-// Application-level round trips using only the installed API. All seeds here are public test data.
+// Application-level round trips. SHAKE fingerprints the public test vectors.
 #include <bloom/application.h>
+#include "hex.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -32,6 +33,7 @@ static Bytes fixture(std::size_t id) {
 int main() try {
     const auto signer = SigningKey::restore(fixture(1));
     CHECK(signer.backup() == fixture(1));
+    CHECK(shake_hex(signer.public_key()) == "2c7c0a5e328273014102d5a4f732720959012a561defb4cec34dee281d692b1d");
     auto backup = signer.backup();
     backup[4] = 2; // unsupported version
     CHECK(invalid([&] { (void)SigningKey::restore(backup); }));
@@ -45,6 +47,7 @@ int main() try {
     const auto ring = PreparedRing::from_keys(keys);
     auto encoded = ring.encode();
     CHECK(encoded.size() == ring_bytes);
+    CHECK(shake_hex(encoded) == "dcdb8cc64ad09bea0ce5d4efbabf6da6ce3acc207cfd9490e950f9b91356719c");
     for (std::size_t i = 0; i < keys.size(); ++i)
         CHECK(std::equal(keys[i].begin(), keys[i].end(), encoded.begin() + 8 + i * keys[i].size()));
     const auto decoded = PreparedRing::decode(encoded);
@@ -78,6 +81,7 @@ int main() try {
     const auto sig = ring.sign(0, signer, msg);
     const auto tag = decoded.verify(msg, sig);
     CHECK(tag && tag->bytes().size() == 256);
+    CHECK(shake_hex(tag->bytes()) == "34b7b2023a6f3513c7476e3e3b4bfff04210bc7761470a7e25769f7739d4a5f2");
     CHECK(streamed.verify(msg, sig) == tag);
     // The proof reader must respect the bounds of a signature embedded in a larger message.
     Bytes packet{0xff};

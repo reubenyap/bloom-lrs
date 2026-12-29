@@ -8,9 +8,8 @@
 #include "../src/gaussian.h"
 #include "../src/wipe.h"
 #include "bloom/lrs.h"
-#include "bloom/shake.h"
+#include "hex.h"
 
-#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -94,7 +93,7 @@ static Ring make_ring(const PublicParams& pp, const std::vector<std::pair<std::s
     return ring;
 }
 
-// Replay the fixed profile-1 signature without calling sign(). See vectors/README.md.
+// Replay the historical signature first, then check the current signer. See vectors/README.md.
 static void check_reference_signature() {
     const auto path = std::filesystem::path(__FILE__).parent_path() / "vectors/set1-k1.sig";
     std::ifstream file(path, std::ios::binary);
@@ -122,9 +121,18 @@ static void check_reference_signature() {
         ring.coeffs.insert(ring.coeffs.end(), key.pk.begin(), key.pk.end());
     }
     const auto digest = ring_digest(ring);
+    CHECK(hex(digest) == "f96916e644d69511e3efc384866963d9b36e5db9410fdd3afde6ae386a135d38");
     const std::vector<uint8_t> msg = {'B', 'L', 0, 'O', 'M'};
     CHECK(verify(pp, ring, digest, msg, sig));
     CHECK(!verify(pp, ring, digest, {'B', 'L'}, sig));
+
+    // Public test randomness only. The proof changed with the sampler, the tag stayed fixed.
+    const auto signer = keygen(pp, seed_of(172));
+    const auto current = sign(pp, ring, digest, 171, signer.sk, msg, seed_of(42));
+    CHECK(current.tag == sig.tag);
+    CHECK(shake_hex(current.proof) == "dedab99a2ba2d3b56f3d5f8864225a3a711d431e9c514f8154c4dc57bd46cc78");
+    CHECK(verify(pp, ring, digest, msg, current));
+
     std::rotate(ring.coeffs.begin(), ring.coeffs.begin() + ring.nd, ring.coeffs.end());
     CHECK(!verify(pp, ring, ring_digest(ring), msg, sig));
 }
@@ -157,12 +165,16 @@ int main(int argc, char** argv) {
                 CHECK(link(s1, s2));                   // same key, different messages
                 CHECK(!link(s1, s3));                  // different keys
                 if (set == 1 && k == 2) { // parallel fold and uneven Gaussian partitions
+                    set_fold_threads(2);
+                    CHECK(verify(pp, ring, dg, msg, s1));
+                    set_fold_threads(1);
                     for (unsigned threads : {1, 2, 3, 8}) {
                         set_signing_threads(threads);
                         SignStats stats;
                         const auto sig = sign(pp, ring, dg, ia, alice.sk, msg, seed_of(9, 1), &stats);
                         CHECK(sig.tag == s1.tag && sig.proof == s1.proof);
                         CHECK(stats.attempts == st.attempts);
+                        CHECK(verify(pp, ring, dg, msg, sig));
                     }
                     set_signing_threads(0);
                 }
