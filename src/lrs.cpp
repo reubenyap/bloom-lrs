@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "bloom/shake.h"
+#include "proof_io.h"
 
 namespace bloom {
 namespace {
@@ -252,7 +253,7 @@ struct BitWriter {
 };
 
 struct BitReader {
-    const std::vector<uint8_t>& in;
+    std::span<const uint8_t> in;
     std::size_t pos = 0;
     bool ok = true;
     unsigned bit() {
@@ -634,6 +635,12 @@ void set_signing_threads(unsigned n) {
 
 Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std::size_t index, const SecretKey& sk,
                const std::vector<uint8_t>& msg, const Seed& rnd, SignStats* stats) {
+    return detail::sign_with_prefix(pp, ring, digest, index, sk, msg, rnd, {}, stats);
+}
+
+Signature detail::sign_with_prefix(const PublicParams& pp, const Ring& ring, const Seed& digest,
+                                   std::size_t index, const SecretKey& sk, const std::vector<uint8_t>& msg,
+                                   const Seed& rnd, std::vector<uint8_t> prefix, SignStats* stats) {
     const Params& P = pp.prm;
     const std::size_t k = P.k, m = P.m, m1 = P.m1, m2 = P.m2, N = P.N();
     if (ring.nd != P.n * D || ring.size() != N || index >= N) throw std::invalid_argument("ring does not match parameters");
@@ -801,7 +808,7 @@ Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std
                                                gaussian::block(z3, vrp, width3));
         if (!(full & accepted)) continue;
 
-        BitWriter bw;
+        BitWriter bw{std::move(prefix)}; // Append proof bytes after the optional application header.
         bw.polys(tA);
         bw.polys(tb_ty);
         bw.rice_vec(z3, rice_k(P.s3sq));
@@ -819,6 +826,11 @@ Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std
 
 bool verify(const PublicParams& pp, const Ring& ring, const Seed& digest, const std::vector<uint8_t>& msg,
             const Signature& sig) {
+    return detail::verify_view(pp, ring, digest, msg, {sig.tag, sig.proof});
+}
+
+bool detail::verify_view(const PublicParams& pp, const Ring& ring, const Seed& digest,
+                         const std::vector<uint8_t>& msg, SignatureView sig) {
     const Params& P = pp.prm;
     const std::size_t k = P.k, m1 = P.m1, m2 = P.m2, N = P.N();
     if (ring.nd != P.n * D || ring.size() != N || sig.tag.size() != P.nB * D) return false;

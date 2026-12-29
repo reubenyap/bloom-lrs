@@ -1,28 +1,76 @@
 cmake_minimum_required(VERSION 3.22)
-project(bloom_lrs CXX)
+project(bloom_lrs LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-if(NOT CMAKE_BUILD_TYPE)
-  set(CMAKE_BUILD_TYPE Release) # Firo's release builds: -O2-class, no -march
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+if(PROJECT_IS_TOP_LEVEL)
+  include(CTest)
+  if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release)
+  endif()
+endif()
+option(BLOOM_LRS_BUILD_BENCHMARKS "Build the BLOOM benchmark executables" OFF)
+option(BLOOM_LRS_INSTALL "Install BLOOM headers, library and CMake package" ${PROJECT_IS_TOP_LEVEL})
+
+include(CheckCXXSymbolExists)
+check_cxx_symbol_exists(getentropy "sys/random.h;unistd.h" BLOOM_LRS_HAVE_GETENTROPY)
+option(BLOOM_LRS_BUILD_APP "Build the experimental wallet/node API" ${BLOOM_LRS_HAVE_GETENTROPY})
+
+find_package(Threads REQUIRED)
+add_library(bloom_lrs src/arith.cpp src/shake.cpp src/lrs.cpp)
+if(BLOOM_LRS_BUILD_APP)
+  if(NOT BLOOM_LRS_HAVE_GETENTROPY)
+    message(FATAL_ERROR "The experimental application API requires getentropy()")
+  endif()
+  target_sources(bloom_lrs PRIVATE src/application.cpp)
+endif()
+add_library(bloom::lrs ALIAS bloom_lrs)
+set_target_properties(bloom_lrs PROPERTIES EXPORT_NAME lrs)
+target_compile_features(bloom_lrs PUBLIC cxx_std_20)
+target_include_directories(bloom_lrs PUBLIC
+  "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+  "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+target_link_libraries(bloom_lrs PRIVATE Threads::Threads)
+target_compile_options(bloom_lrs PRIVATE -Wall -Wextra)
+# Preserve the reference implementation's floating-point compilation settings.
+set_source_files_properties(src/lrs.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+
+if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
+  add_executable(test_arith tests/test_arith.cpp)
+  target_link_libraries(test_arith PRIVATE bloom::lrs)
+  add_test(NAME arith COMMAND test_arith)
+  add_executable(test_lrs tests/test_lrs.cpp)
+  target_link_libraries(test_lrs PRIVATE bloom::lrs)
+  add_test(NAME lrs COMMAND test_lrs)
+  if(BLOOM_LRS_BUILD_APP)
+    add_executable(test_application tests/test_application.cpp)
+    target_link_libraries(test_application PRIVATE bloom::lrs)
+    add_test(NAME application COMMAND test_application)
+  endif()
 endif()
 
-add_library(bloom_lrs src/arith.cpp src/shake.cpp src/lrs.cpp)
-# The challenge-norm test in lrs.cpp uses doubles; keep results identical across compilers and CPUs.
-set_source_files_properties(src/lrs.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
-target_include_directories(bloom_lrs PUBLIC include)
-target_compile_options(bloom_lrs PRIVATE -Wall -Wextra)
+if(BLOOM_LRS_BUILD_BENCHMARKS)
+  add_executable(bench_kernels bench/bench_kernels.cpp)
+  target_link_libraries(bench_kernels PRIVATE bloom::lrs)
+  add_executable(bench_lrs bench/bench_lrs.cpp)
+  target_link_libraries(bench_lrs PRIVATE bloom::lrs)
+endif()
 
-enable_testing()
-add_executable(test_arith tests/test_arith.cpp)
-target_link_libraries(test_arith bloom_lrs)
-add_test(NAME arith COMMAND test_arith)
-add_executable(test_lrs tests/test_lrs.cpp)
-target_link_libraries(test_lrs bloom_lrs)
-add_test(NAME lrs COMMAND test_lrs)
-
-add_executable(bench_kernels bench/bench_kernels.cpp)
-target_link_libraries(bench_kernels bloom_lrs)
-
-add_executable(bench_lrs bench/bench_lrs.cpp)
-target_link_libraries(bench_lrs bloom_lrs)
+if(BLOOM_LRS_INSTALL)
+  set(bloom_package_dir "${CMAKE_INSTALL_LIBDIR}/cmake/bloom_lrs")
+  configure_package_config_file(cmake/bloom_lrsConfig.cmake.in
+    "${CMAKE_CURRENT_BINARY_DIR}/bloom_lrsConfig.cmake"
+    INSTALL_DESTINATION "${bloom_package_dir}")
+  install(TARGETS bloom_lrs EXPORT bloom_lrsTargets
+    ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+  # lrs.h currently includes arith.h. The SHAKE implementation is private.
+  install(FILES include/bloom/lrs.h include/bloom/arith.h
+    DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/bloom")
+  if(BLOOM_LRS_BUILD_APP)
+    install(FILES include/bloom/application.h DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/bloom")
+  endif()
+  install(EXPORT bloom_lrsTargets NAMESPACE bloom:: DESTINATION "${bloom_package_dir}")
+  install(FILES "${CMAKE_CURRENT_BINARY_DIR}/bloom_lrsConfig.cmake" DESTINATION "${bloom_package_dir}")
+endif()
