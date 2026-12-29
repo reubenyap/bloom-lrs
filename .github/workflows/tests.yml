@@ -16,7 +16,7 @@ jobs:
         include:
           - {id: gcc, os: ubuntu-24.04, cxx: g++}
           - {id: clang, os: ubuntu-24.04, cxx: clang++}
-          - {id: apple, os: macos-15, cxx: clang++}
+          - {id: apple, os: macos-26, cxx: clang++}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     env:
