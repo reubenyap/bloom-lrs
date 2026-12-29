@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <stdexcept>
 
+#include "../src/gaussian.h"
 #include "../src/wipe.h"
 #include "bloom/lrs.h"
 #include "bloom/shake.h"
@@ -15,6 +16,36 @@ static int failures = 0;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #x); failures++; } } while (0)
 
 static Seed seed_of(uint8_t a, uint8_t b = 0) { Seed s{}; s[0] = a; s[1] = b; return s; }
+
+static void check_gaussian() {
+    using namespace bloom::gaussian;
+    const auto p = make_params(1, 1, true);
+    const Width w1(p.s1sq), w2(p.s2sq), w3(p.s3sq);
+    // SHAKE128 and the discrete weights computed independently with Python Decimal.
+    Shake128 rng(seed_of(42));
+    std::array<int64_t, 64> out;
+    CHECK(sample(rng, w1, out));
+    CHECK(out[0] == -1157 && out[1] == -1928 && out[2] == -1576 && out[63] == -247);
+
+    // High 64 fraction bits of the two probabilities. The joint dot products oppose.
+    const Block b1{14478912, 7239456, w1.inv}, b2{-55996416, 27998208, w2.inv};
+    const Block b3{-173050, 86524, w3.inv};
+    CHECK(probability(LN_M13, {b1, b3}).l[2] == 0x8ce2ed63c3b585d8ULL);
+    CHECK(probability(LN_M2, {b2}).l[2] == 0xb5c9b4ea6085ae9dULL);
+
+    // Force every proposal to fail. Both final draws must run even on rejection.
+    struct Stream {
+        std::size_t bytes = 0;
+        void squeeze(std::span<uint8_t> b) {
+            std::ranges::fill(b, 0xff);
+            bytes += b.size();
+        }
+    } stream;
+    CHECK(!sample(stream, w1, out));
+    CHECK(stream.bytes == 128 * 52);
+    CHECK(!accept(stream, b1, b2, b3));
+    CHECK(stream.bytes == 128 * 52 + 48);
+}
 
 static void check_cleanup() {
     // Inspect live storage after the guard goes out of scope.
@@ -49,6 +80,7 @@ static Ring make_ring(const PublicParams& pp, const std::vector<std::pair<std::s
 
 int main(int argc, char** argv) {
     check_cleanup();
+    check_gaussian();
     const unsigned max_k = argc > 1 ? unsigned(std::atoi(argv[1])) : 2;
     const std::vector<uint8_t> msg = {'h', 'i'}, msg2 = {'h', 'o'};
     for (int set : {0, 1, 2}) {

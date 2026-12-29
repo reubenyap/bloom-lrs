@@ -83,9 +83,19 @@ retry or exception. SHAKE clears its state on destruction. The mask and wipe hel
 use GCC/Clang compiler barriers. Callers still own the seeds and secret keys they
 pass in or receive. Cleanup does not cover every intermediate, register or stack copy.
 
-## Known shortcuts (benchmark-grade, not production)
+### Gaussian masks and bimodal rejection
 
-- Gaussian sampling rounds a Box-Muller sample; not constant time and only statistically close to D_s.
-- The prover's rejection tests use doubles; the verifier uses integers only (the challenge-set test is exact, in
-  640-bit arithmetic, about 0.35 ms per challenge).
-- Rejection sampling and all arithmetic branch on secrets.
+The [sampler](src/gaussian.h) uses the integer squared widths and 192 fractional
+bits. Each block of 64 coefficients consumes 128 proposals of 52 bytes each.
+Every proposal scans the full cumulative table and all 64 output slots. The
+first 64 accepted values are kept. Too few values invalidate the entire attempt.
+Regenerate the tables with `python3 tools/gen_gaussian.py`.
+
+The signer evaluates the joint test for z1 and z3 and the separate test for z2
+before a single retry decision. Their log M values are 61/72 and 25/72.
+The private signing stream uses a new label, so the same test seeds produce
+different proofs. Key generation, tags, the transcript and verification are unchanged.
+
+These routines use fixed work for a given vector length. Whole signing attempts
+can still repeat. Arithmetic, other random draws and proof encoding remain
+variable-time. The sampler and generated machine code need independent review.
