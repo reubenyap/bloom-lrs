@@ -3,6 +3,7 @@
 #pragma once
 
 #include <array>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <iosfwd>
@@ -54,7 +55,8 @@ public:
     // The view borrows this tag. Keep it alive while reading the bytes.
     std::span<const std::uint8_t> bytes() const & { return value_; }
     std::span<const std::uint8_t> bytes() const && = delete;
-    bool operator==(const VerifiedTag&) const = default;
+    // Byte order lets nodes use std::set<VerifiedTag> across ring snapshots.
+    auto operator<=>(const VerifiedTag&) const = default;
 
 private:
     friend class PreparedRing;

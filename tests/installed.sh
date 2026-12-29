@@ -51,11 +51,25 @@ node="$work/node/bloom-node"
     cmp -s alice.tag again.tag || fail "Same key did not link"
     if cmp -s alice.tag bob.tag; then fail "Different keys linked"; fi
 
-    status=0
-    "$node" ring.bin second alice.sig > invalid.tag 2>error || status=$?
-    [ "$status" -eq 1 ] && [ ! -s invalid.tag ] || fail "Invalid signature returned success or a tag"
-    status=0
-    "$node" ring.bin first missing.sig > invalid.tag 2>error || status=$?
-    [ "$status" -eq 2 ] && [ ! -s invalid.tag ] || fail "Expected a local file error"
+    # Check both orders so sorted output cannot pass by chance.
+    "$node" ring.bin first bob.sig second again.sig > group.tags
+    cat bob.tag again.tag | cmp -s - group.tags || fail "Wrong group output"
+    "$node" ring.bin second again.sig first bob.sig > group.tags
+    cat again.tag bob.tag | cmp -s - group.tags || fail "Wrong reversed group output"
+
+    expect_no_tags() {
+        expected=$1
+        shift
+        status=0
+        "$node" ring.bin "$@" > invalid.tag 2>error || status=$?
+        [ "$status" -eq "$expected" ] && [ ! -s invalid.tag ] || fail "Expected exit $expected and no tags for $*"
+    }
+    expect_no_tags 2
+    expect_no_tags 1 second alice.sig
+    expect_no_tags 2 first missing.sig
+    expect_no_tags 1 first alice.sig first bob.sig second again.sig
+    expect_no_tags 1 first alice.sig second bob.sig
+    expect_no_tags 2 first alice.sig first missing.sig
+    expect_no_tags 2 first alice.sig second
 )
 echo "Installed wallet and node tests passed"

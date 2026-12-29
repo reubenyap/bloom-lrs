@@ -60,11 +60,21 @@ cmp -s "$data/a.tag" "$data/b.tag" && echo "Alice's two signatures link"
 if ! cmp -s "$data/a.tag" "$data/c.tag"; then echo "Bob has a different tag"; fi
 ```
 
-On success the node writes 512 lowercase hex characters followed by a newline
-and exits 0. A signature that fails to parse or verify produces no tag and exit
-1. A local failure such as a missing file, unsupported ring or usage error gives
-exit 2. Diagnostics go to stderr. Only compare tags from successful verifications.
-Remove the throwaway directory after testing.
+To check several inputs together, pass 1 to 512 message/signature pairs.
+The node prepares the ring once and verifies each pair separately.
+
+```sh
+"$node" "$data/ring.bin" "$data/first" "$data/a.sig" "$data/first" "$data/c.sig"
+```
+
+Alice and Bob produce two lines in input order, each with 512 lowercase hex
+characters. Using Alice's two signatures together would repeat a verified tag,
+even though the messages differ. The node rejects the whole group in that case.
+
+An invalid signature or duplicate tag gives exit 1. A local error such as a
+missing file or incomplete pair gives exit 2. The node waits until every check
+passes before writing any tags. Use the output only on exit 0. Diagnostics go
+to stderr. Remove the throwaway directory after testing.
 
 ## Using the library
 
@@ -87,9 +97,10 @@ On the node, decode the local ring once and reuse that immutable object.
 `ring.verify(message, signature)` returns an optional `VerifiedTag`. Its
 `bytes()` view borrows the tag's storage. For this one profile, tags compare
 across messages and different ring snapshots. Signatures themselves bind to
-the exact ring order. The caller decides which snapshots to accept and how
-to store previously seen tags. Treat local exceptions separately from a
-verification result of `std::nullopt`.
+the exact ring order. Use `std::set<VerifiedTag>` to detect repeated tags
+without parsing signatures. The demo starts with an empty set each run.
+The caller selects acceptable snapshots and handles spent history and rollback.
+Treat local exceptions separately from a verification result of `std::nullopt`.
 
 ## Experimental file format
 

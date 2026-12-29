@@ -4,28 +4,46 @@
 #include <exception>
 #include <iomanip>
 #include <iostream>
+#include <set>
+#include <vector>
 
 using namespace bloom::app;
 
 int main(int argc, char** argv) try {
-    if (argc != 4) {
-        std::cerr << "Usage: bloom-node RING_FILE MESSAGE_FILE SIGNATURE_FILE\n";
+    const int count = (argc - 2) / 2;
+    if (count < 1 || count > int(ring_size) || argc % 2 != 0) {
+        std::cerr << "Usage: bloom-node RING_FILE MESSAGE_FILE SIGNATURE_FILE [MESSAGE_FILE SIGNATURE_FILE ...]\n"
+                  << "Expected 1 to " << ring_size << " message/signature pairs\n";
         return 2;
     }
-    // The node selects its own ordered ring and message independently of the signature.
     const auto ring = demo::read_ring(argv[1]);
-    const auto message = demo::read_file(argv[2], demo::max_message_bytes);
-    const auto signature = demo::read_bounded(argv[3], max_signature_bytes);
-    const auto tag = signature ? ring.verify(message, *signature) : std::nullopt;
-    if (!tag) {
-        std::cerr << "Invalid signature\n";
-        return 1;
+    std::set<VerifiedTag> seen;
+    // Set iterators stay valid on insertion. Keep input order without copying tags.
+    std::vector<std::set<VerifiedTag>::iterator> order;
+    order.reserve(count);
+    for (int i = 2; i < argc; i += 2) {
+        const auto message = demo::read_file(argv[i], demo::max_message_bytes);
+        const auto signature = demo::read_bounded(argv[i + 1], max_signature_bytes);
+        const auto tag = signature ? ring.verify(message, *signature) : std::nullopt;
+        if (!tag) {
+            std::cerr << "Invalid signature at input " << i / 2 << '\n';
+            return 1;
+        }
+        const auto [position, inserted] = seen.insert(*tag);
+        if (!inserted) {
+            std::cerr << "Duplicate tag at input " << i / 2 << '\n';
+            return 1;
+        }
+        order.push_back(position);
     }
 
+    // Publish nothing until every input has verified and all tags are distinct.
     std::cout << std::hex << std::setfill('0');
-    for (auto byte : tag->bytes()) std::cout << std::setw(2) << unsigned(byte);
-    std::cout << '\n';
-    return 0;
+    for (auto tag : order) {
+        for (auto byte : tag->bytes()) std::cout << std::setw(2) << unsigned(byte);
+        std::cout << '\n';
+    }
+    return std::cout.flush() ? 0 : 2;
 } catch (const std::exception& error) {
     std::cerr << "bloom-node: " << error.what() << '\n';
     return 2;
