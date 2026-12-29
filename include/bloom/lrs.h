@@ -23,7 +23,7 @@ struct Params {
     std::size_t ncm;      // Ajtai rows of the ABDLOP commitment
     std::size_t m1, m2;   // committed short vector length (m + k + 1) and randomness length
     uint64_t s1sq, s2sq, s3sq; // squared Gaussian widths, exact integers: the verifier uses only these
-    double s1, s2, s3;    // Gaussian widths for z1, z2 and the range-proof mask z3 (the prover's samplers)
+    double s1, s2, s3;    // Approximate widths for callers. Sampling uses the integer squares above.
     std::size_t N() const { return std::size_t(64) << (3 * k); }
 };
 Params make_params(int set, unsigned k, bool sec128 = false);

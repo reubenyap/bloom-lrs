@@ -1,14 +1,13 @@
 // BLOOM linkable ring signature: prover and verifier. See include/bloom/lrs.h and README.md for the
 // protocol layout and where it differs from the papers.
 #include "bloom/lrs.h"
+#include "gaussian.h"
 #include "wipe.h"
 
 #include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstring>
-#include <initializer_list>
-#include <numbers>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -27,7 +26,7 @@ constexpr std::size_t NG = LAMBDA / 2;   // garbage polynomials after the trace 
 constexpr std::size_t RP = 256;          // range-proof projection dimension
 constexpr std::size_t NY = RP / D;       // polynomials holding the range-proof mask
 constexpr int KAPPA = 8;
-constexpr double ETA = 140, GAMMA1 = 1.2, GAMMA2 = 1.2, GAMMA3 = 1.0;
+constexpr uint64_t ETA = 140;
 // The verifier uses integers only: (GAMMA1 * ETA)^2 = (GAMMA2 * ETA)^2 = 28224, GAMMA3^2 = 1, TBOUND^2 = 1.64^2 = 26896 / 10^4.
 constexpr uint64_t GE2 = 28224, TB2_NUM = 26896, TB2_DEN = 10000;
 constexpr uint32_t INV4 = uint32_t(uint64_t(INV2) * INV2 % Q);
@@ -95,7 +94,7 @@ Shake128 xof(const Seed& seed, std::string_view label, uint32_t extra = 0) {
 // Bind the masks to fresh randomness, the statement, the signer position and the secret.
 // Release the input as soon as SHAKE has absorbed it, before the first signing attempt.
 Shake128 signing_rng(const Seed& rnd, const Seed& statement, std::size_t index, const SecretKey& sk) {
-    std::vector<uint8_t> in = {'s', 'i', 'g', 'n'};
+    std::vector<uint8_t> in = {'s', 'i', 'g', 'n', 2}; // Separate the new sampler's private stream.
     in.reserve(in.size() + rnd.size() + statement.size() + 8 + sk.s.size());
     WipeOnExit clear_input(in);
     in.insert(in.end(), rnd.begin(), rnd.end());
@@ -109,38 +108,6 @@ PolyVec uniform_polys(Shake128& x, std::size_t count, uint32_t mod) {
     PolyVec v(count);
     for (auto& p : v) for (auto& c : p) c = x.uniform_mod(mod);
     return v;
-}
-
-double u01(Shake128& x) { // uniform in (0, 1)
-    uint8_t b[8];
-    x.squeeze(b);
-    uint64_t v;
-    std::memcpy(&v, b, 8);
-    return (double(v >> 11) + 0.5) * 0x1p-53;
-}
-
-// ponytail: rounded continuous Gaussian via Box-Muller, not constant time. Statistically close to D_s for
-// s >= 100 (all widths here are > 500); swap in a constant-time discrete sampler before production use.
-int64_t gauss(Shake128& x, double s) {
-    const double r = std::sqrt(-2 * std::log(u01(x))), th = 2 * std::numbers::pi * u01(x);
-    return std::llround(s * r * std::cos(th));
-}
-
-// Bimodal rejection (BLOOM Fig. 3 Rej2 / LNP22 Rej0) over vectors masked with one shared sign b, z_i = y_i + b v_i:
-// accept with prob 1 / (M exp(-sum |v_i|^2 / 2 s_i^2) cosh(sum <z_i, v_i> / s_i^2)), M = exp(sum 1 / 2 gamma_i^2).
-// Vectors that share b must be tested together: separate tests (cosh of each sum) leave the accepted z_i correlated
-// through b, so they are no longer the independent Gaussians the simulator outputs (BLOOM.pdf Thm. 2.6).
-struct RejPart { const std::vector<int64_t>& z; const std::vector<int64_t>& v; double s, gamma; };
-bool rej_bimodal(Shake128& x, std::initializer_list<RejPart> parts) {
-    double logm = 0, e = 0, a = 0;
-    for (const RejPart& t : parts) {
-        double vv = 0, zv = 0;
-        for (std::size_t i = 0; i < t.z.size(); i++) { vv += double(t.v[i]) * t.v[i]; zv += double(t.z[i]) * t.v[i]; }
-        logm += 1 / (2 * t.gamma * t.gamma);
-        e += vv / (2 * t.s * t.s);
-        a += zv / (t.s * t.s);
-    }
-    return u01(x) <= 1 / (std::exp(logm - e) * std::cosh(a));
 }
 
 // Exact: every caller's coefficients are below 2^19 (Rice decoding caps them), so the sum stays below 2^52.
@@ -672,6 +639,7 @@ Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std
     sig.tag = mod_p(matvec(pp.Bh, P.nB, m, s.data()));
     const Transcript base = statement(pp, digest, sig.tag, msg);
 
+    const gaussian::Width width1(P.s1sq), width2(P.s2sq), width3(P.s3sq);
     Shake128 rng = signing_rng(rnd, base.st, index, sk);
 
     Ctx C(pp);
@@ -706,7 +674,7 @@ Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std
         // Range proof mask and commitment.
         std::vector<int64_t> y3(RP);
         WipeOnExit clear_y3(y3);
-        for (auto& v : y3) v = gauss(rng, P.s3);
+        uint64_t full = gaussian::sample(rng, width3, y3);
         for (std::size_t t = 0; t < NY; t++) xm[rw.y(t)] = poly_of(&y3[t * D]);
         PolyVec tb_ty = {poly_add(Bs2[rw.sign()], xm[rw.sign()])};
         for (std::size_t t = 0; t < NY; t++) tb_ty.push_back(poly_add(Bs2[rw.y(t)], xm[rw.y(t)]));
@@ -782,8 +750,8 @@ Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std
         // Quadratic proof (LNP22 Fig. 6 with BLOOM's bimodal rejection on both z1 and z2).
         std::vector<int64_t> y1v(m1 * D), y2v(m2 * D);
         WipeOnExit clear_y1v(y1v), clear_y2v(y2v);
-        for (auto& v : y1v) v = gauss(rng, P.s1);
-        for (auto& v : y2v) v = gauss(rng, P.s2);
+        full &= gaussian::sample(rng, width1, y1v);
+        full &= gaussian::sample(rng, width2, y2v);
         auto y1 = polys_of(y1v);
         WipeOnExit clear_y1(y1);
         auto y2 = polys_of(y2v);
@@ -819,8 +787,11 @@ Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std
             const Poly p = poly_mul(c, s2[i]);
             for (std::size_t t = 0; t < D; t++) { cs2[i * D + t] = centered(p[t]); z2[i * D + t] += cs2[i * D + t]; }
         }
-        if (!rej_bimodal(rng, {{z1, cs1, P.s1, GAMMA1}, {z3, vrp, P.s3, GAMMA3}})) continue; // shared sign b
-        if (!rej_bimodal(rng, {{z2, cs2, P.s2, GAMMA2}})) continue;
+        // z1 and z3 share a sign. Evaluate both trials before making one retry decision.
+        const auto accepted = gaussian::accept(rng, gaussian::block(z1, cs1, width1),
+                                               gaussian::block(z2, cs2, width2),
+                                               gaussian::block(z3, vrp, width3));
+        if (!(full & accepted)) continue;
 
         BitWriter bw;
         bw.polys(tA);
