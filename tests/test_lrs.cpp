@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <stdexcept>
 
+#include "../src/wipe.h"
 #include "bloom/lrs.h"
 #include "bloom/shake.h"
 
@@ -14,6 +15,25 @@ static int failures = 0;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #x); failures++; } } while (0)
 
 static Seed seed_of(uint8_t a, uint8_t b = 0) { Seed s{}; s[0] = a; s[1] = b; return s; }
+
+static void check_cleanup() {
+    // Inspect live storage after the guard goes out of scope.
+    std::vector<uint8_t> bytes;
+    bytes.reserve(32);
+    {
+        detail::WipeOnExit clear(bytes);
+        bytes.resize(32, 0xff);
+    }
+    CHECK(bytes == std::vector<uint8_t>(32));
+
+    Poly p;
+    p.fill(42);
+    try {
+        detail::WipeOnExit clear(p);
+        throw std::runtime_error("test");
+    } catch (const std::runtime_error&) {}
+    CHECK(p == Poly{});
+}
 
 // Ring of N keys: real key pairs at `real` positions, uniform pseudo-random public keys elsewhere
 // (indistinguishable from real ones under kMLWE, and verification never looks at secrets).
@@ -28,6 +48,7 @@ static Ring make_ring(const PublicParams& pp, const std::vector<std::pair<std::s
 }
 
 int main(int argc, char** argv) {
+    check_cleanup();
     const unsigned max_k = argc > 1 ? unsigned(std::atoi(argv[1])) : 2;
     const std::vector<uint8_t> msg = {'h', 'i'}, msg2 = {'h', 'o'};
     for (int set : {0, 1, 2}) {
@@ -53,6 +74,16 @@ int main(int argc, char** argv) {
                 CHECK(!verify(pp, ring, dg, msg2, s1)); // wrong message
                 CHECK(link(s1, s2));                   // same key, different messages
                 CHECK(!link(s1, s3));                  // different keys
+                // The last selector wraps from 63 to 0 as the previous digit advances.
+                if (set == 1 && k == 1) {
+                    for (std::size_t pos : {0, 63, 64}) {
+                        const Ring placed = make_ring(pp, {{pos, &alice}});
+                        const auto digest = ring_digest(placed);
+                        const auto sig = sign(pp, placed, digest, pos, alice.sk, msg, seed_of(11));
+                        CHECK(verify(pp, placed, digest, msg, sig));
+                        CHECK(link(s1, sig));
+                    }
+                }
                 Signature bad = s1;
                 bad.proof[bad.proof.size() / 2] ^= 4;
                 CHECK(!verify(pp, ring, dg, msg, bad));
@@ -78,6 +109,15 @@ int main(int argc, char** argv) {
                     std::copy(badkey->begin(), badkey->end(), r.coeffs.begin() + 1 * r.nd);
                     bool threw = false;
                     try { ring_digest(r); } catch (const std::invalid_argument&) { threw = true; }
+                    CHECK(threw);
+                }
+
+                SecretKey bad_sk{std::vector<uint8_t>(alice.sk.s.size())};
+                for (uint8_t last : {0, 2}) {
+                    bad_sk.s.back() = last;
+                    bool threw = false;
+                    try { sign(pp, ring, dg, ia, bad_sk, msg, seed_of(10)); }
+                    catch (const std::invalid_argument&) { threw = true; }
                     CHECK(threw);
                 }
 

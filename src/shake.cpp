@@ -1,4 +1,5 @@
 #include "bloom/shake.h"
+#include "wipe.h"
 
 #include <bit>
 
@@ -45,6 +46,8 @@ Shake128::Shake128(std::span<const uint8_t> in) {
     xor_byte(s, i, 0x1f);
     xor_byte(s, RATE - 1, 0x80);
 }
+
+Shake128::~Shake128() { detail::wipe(s); }
 
 void Shake128::squeeze(std::span<uint8_t> out) {
     for (uint8_t& o : out) {
