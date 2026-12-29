@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -85,7 +86,13 @@ int main() try {
     CHECK(decoded.verify(msg, std::span(packet).subspan(1, sig.size())) == tag);
     CHECK(!reordered.verify(msg, sig));
     const auto moved = reordered.sign(ring_size - 1, signer, msg);
-    CHECK(reordered.verify(msg, moved) == tag);
+    const auto moved_tag = reordered.verify(msg, moved);
+    CHECK(moved_tag == tag);
+    std::set<VerifiedTag> seen{*tag};
+    CHECK(!seen.insert(*moved_tag).second);
+    const auto other = SigningKey::restore(fixture(2));
+    const auto other_tag = ring.verify(msg, ring.sign(1, other, msg));
+    CHECK(other_tag && seen.insert(*other_tag).second);
     CHECK(invalid([&] { (void)reordered.sign(0, signer, msg); }));
     CHECK(invalid([&] { (void)ring.sign(ring_size, signer, msg); }));
 
