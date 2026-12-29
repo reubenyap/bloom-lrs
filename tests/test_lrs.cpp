@@ -102,6 +102,15 @@ int main(int argc, char** argv) {
                     CHECK(threw);
                 }
 
+                SecretKey bad_sk{std::vector<uint8_t>(alice.sk.s.size())};
+                for (uint8_t last : {0, 2}) {
+                    bad_sk.s.back() = last;
+                    bool threw = false;
+                    try { sign(pp, ring, dg, ia, bad_sk, msg, seed_of(10)); }
+                    catch (const std::invalid_argument&) { threw = true; }
+                    CHECK(threw);
+                }
+
                 Ring other = ring;
                 other.coeffs[ia * other.nd] = uint16_t((other.coeffs[ia * other.nd] + 1) % P); // signer's key removed
                 CHECK(!verify(pp, other, ring_digest(other), msg, s1));

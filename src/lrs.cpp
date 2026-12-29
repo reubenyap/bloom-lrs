@@ -595,6 +595,13 @@ PublicParams setup(const Params& prm, const Seed& seed) {
     return pp;
 }
 
+// Read every entry. The OR is 1 exactly when the key is binary and nonzero.
+static bool valid_secret_bits(const SecretKey& sk) {
+    uint8_t bits = 0;
+    for (auto b : sk.s) bits |= b;
+    return bits == 1;
+}
+
 static PolyVec secret_polys(const SecretKey& sk) {
     PolyVec s(sk.s.size() / D);
     for (std::size_t i = 0; i < sk.s.size(); i++) s[i / D][i % D] = sk.s[i];
@@ -614,7 +621,7 @@ KeyPair keygen(const PublicParams& pp, const Seed& rnd) {
     WipeOnExit clear_key(sk.s);
     do {
         for (auto& b : sk.s) b = uint8_t(x.uniform_mod(2));
-    } while (std::all_of(sk.s.begin(), sk.s.end(), [](uint8_t b) { return b == 0; }));
+    } while (!valid_secret_bits(sk));
     auto s = secret_polys(sk);
     WipeOnExit clear_s(s);
     auto pk = mod_p(matvec(pp.Ah, pp.prm.n, pp.prm.m, s.data()));
@@ -648,7 +655,7 @@ Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std
     const Params& P = pp.prm;
     const std::size_t k = P.k, m = P.m, m1 = P.m1, m2 = P.m2, N = P.N();
     if (ring.nd != P.n * D || ring.size() != N || index >= N) throw std::invalid_argument("ring does not match parameters");
-    if (sk.s.size() != m * D) throw std::invalid_argument("secret key does not match parameters");
+    if (sk.s.size() != m * D || !valid_secret_bits(sk)) throw std::invalid_argument("invalid secret key");
     const Rows rw{k};
 
     PolyVec s = secret_polys(sk);
