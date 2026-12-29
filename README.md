@@ -34,6 +34,10 @@ The Spark baseline (Grootle and Chaum proofs from a pinned Firo commit) is under
 
 ## Low-level research API
 
+Rebuild low-level consumers when upgrading from the benchmark version. Storing
+the squared Gaussian widths changes the layout of `Params` and `PublicParams`.
+Use `make_params` and keep headers and binaries from the same build.
+
 ```cpp
 #include "bloom/lrs.h"
 auto pp   = bloom::setup(bloom::make_params(/*set*/ 1, /*k*/ 4), seed);  // N = 64 * 8^k keys

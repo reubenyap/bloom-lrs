@@ -718,7 +718,7 @@ Signature detail::sign_with_prefix(const PublicParams& pp, const Ring& ring, con
         C.phis.clear();
         if (k > 0) {
             C.draw_phi0(tr);
-            std::vector<uint16_t> T = fold_step(C.phi0, ring.coeffs, ring.nd, threads); // columns of T_1, length D
+            auto T = fold_step_with_threads(C.phi0, ring.coeffs, ring.nd, threads); // columns of T_1, length D
             for (std::size_t j = 0; j < k; j++) {
                 const std::size_t M = N >> (3 * (j + 1)); // columns of T_{j+1}
                 // Read all M columns in order, retaining only column index % M.
@@ -733,7 +733,7 @@ Signature detail::sign_with_prefix(const PublicParams& pp, const Ring& ring, con
                 tr.absorb(uint8_t(20 + j), PolyVec{tw.back()});
                 if (j + 1 < k) {
                     C.phis.push_back(C.draw_phis(tr, j + 1));
-                    T = fold_step(C.phis.back(), T, D, threads);
+                    T = fold_step_with_threads(C.phis.back(), T, D, threads);
                 }
             }
             C.Tk = std::move(T);

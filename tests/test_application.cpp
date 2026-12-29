@@ -6,6 +6,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -52,6 +55,12 @@ int main() try {
         CHECK(std::equal(keys[i].begin(), keys[i].end(), encoded.begin() + 8 + i * keys[i].size()));
     const auto decoded = PreparedRing::decode(encoded);
     CHECK(decoded.encode() == encoded);
+
+    // Exercise the public decoder on the complete historical signature, including its header.
+    std::ifstream file(std::filesystem::path(__FILE__).parent_path() / "vectors/set1-k1.sig", std::ios::binary);
+    const Bytes historical(std::istreambuf_iterator<char>{file}, {});
+    CHECK(decoded.verify({'B', 'L', 0, 'O', 'M'}, historical));
+
     auto read_ring = [](const Bytes& bytes) {
         std::istringstream input(std::string(bytes.begin(), bytes.end()));
         return PreparedRing::read(input);

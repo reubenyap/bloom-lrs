@@ -242,11 +242,11 @@ std::vector<uint16_t> fold(std::span<const uint16_t> phi, std::size_t rows, std:
 }
 
 std::vector<uint16_t> fold_step(std::span<const uint16_t> phi, std::span<const uint16_t> cols, std::size_t len) {
-    return fold_step(phi, cols, len, 0);
+    return detail::fold_step_with_threads(phi, cols, len, 0);
 }
 
-std::vector<uint16_t> fold_step(std::span<const uint16_t> phi, std::span<const uint16_t> cols, std::size_t len,
-                                unsigned threads) {
+std::vector<uint16_t> detail::fold_step_with_threads(std::span<const uint16_t> phi, std::span<const uint16_t> cols,
+                                                     std::size_t len, unsigned threads) {
     constexpr std::size_t L = 8, DT = 8;
     const std::size_t M = cols.size() / len / DT;
     const auto ph = centre(phi);

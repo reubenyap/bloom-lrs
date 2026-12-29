@@ -59,10 +59,13 @@ std::vector<uint16_t> fold(std::span<const uint16_t> phi, std::size_t rows, std:
 // One recursion step with l = 8 challenges and d~ = 8: from the M columns of T_j (column a*M/8 + r, a < 8)
 // to the M/8 columns of T_{j+1}: out[r*64 + i*8 + a] = <phi_i, col_{a*M/8 + r}> mod p.
 std::vector<uint16_t> fold_step(std::span<const uint16_t> phi, std::span<const uint16_t> cols, std::size_t len);
-// A nonzero budget overrides set_fold_threads for this step only.
-std::vector<uint16_t> fold_step(std::span<const uint16_t> phi, std::span<const uint16_t> cols, std::size_t len,
-                                unsigned threads);
 
 void set_fold_threads(unsigned n); // default 1; the kernels split columns across threads for large rings
+
+namespace detail {
+// A nonzero signing budget overrides set_fold_threads for this step only.
+std::vector<uint16_t> fold_step_with_threads(std::span<const uint16_t> phi, std::span<const uint16_t> cols,
+                                             std::size_t len, unsigned threads);
+}
 
 } // namespace bloom

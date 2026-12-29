@@ -1,5 +1,6 @@
 #include "bloom/application.h"
 #include "proof_io.h"
+#include "wipe.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -38,17 +39,6 @@ void randomize(Seed& seed) {
         throw std::system_error(errno, std::generic_category(), "getentropy");
 }
 
-// Limit the lifetime of the wrapper's own secrets. This cannot clear copies in the research core.
-void clear_bytes(std::span<std::uint8_t> bytes) {
-    volatile std::uint8_t* p = bytes.data();
-    for (std::size_t i = 0; i < bytes.size(); ++i) p[i] = 0;
-}
-
-struct SigningRandomness {
-    Seed bytes{};
-    ~SigningRandomness() { clear_bytes(bytes); }
-};
-
 bool matches(View bytes, const Header& header) {
     return bytes.size() >= header.size() && std::equal(header.begin(), header.end(), bytes.begin());
 }
@@ -83,8 +73,8 @@ struct SigningKey::Material {
     Seed seed{};
     KeyPair pair;
     ~Material() {
-        clear_bytes(seed);
-        clear_bytes(pair.sk.s);
+        detail::wipe(seed);
+        detail::wipe(pair.sk.s);
     }
 };
 
@@ -202,10 +192,11 @@ Bytes PreparedRing::sign(std::size_t index, const SigningKey& key, const Bytes& 
     if (index >= ring_size || !std::equal(pair.pk.begin(), pair.pk.end(), ring.coeffs.begin() + index * width))
         throw std::invalid_argument("Signing key does not match ring position");
 
-    SigningRandomness rnd;
-    randomize(rnd.bytes);
+    Seed rnd{};
+    detail::WipeOnExit clear_rnd(rnd);
+    randomize(rnd);
     auto sig = detail::sign_with_prefix(profile(), ring, state_->digest, index, pair.sk, message,
-                                        rnd.bytes, frame(sig_header, signature_prefix_size));
+                                        rnd, frame(sig_header, signature_prefix_size));
     auto out = std::move(sig.proof);
     if (out.size() <= signature_prefix_size || out.size() > max_signature_bytes)
         throw std::length_error("Proof outside the demo profile");

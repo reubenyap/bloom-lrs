@@ -85,7 +85,7 @@ int main() {
     }
 
     // fold and fold_step against direct per-entry computations mod p.
-    const std::size_t len = 128, ncols = 8 * 40;
+    const std::size_t len = 128, ncols = 8 * 1025; // three uneven partitions in both kernels
     std::vector<uint16_t> cols(ncols * len), phi(8 * len);
     for (auto& v : cols) v = uint16_t(x.uniform_mod(P));
     for (auto& v : phi) v = uint16_t(x.uniform_mod(P));
@@ -95,7 +95,8 @@ int main() {
         for (std::size_t r = 0; r < len; r++) s += uint64_t(phi[i * len + r]) * cols[c * len + r];
         return uint16_t(s % P);
     };
-    const auto f = fold(phi, 8, cols, len), g = fold_step(phi, cols, len);
+    const auto step = &bloom::fold_step; // Keep the original function pointer unambiguous.
+    const auto f = fold(phi, 8, cols, len), g = step(phi, cols, len);
     const std::size_t M = ncols / 8;
     for (std::size_t i = 0; i < 8; i++)
         for (std::size_t c = 0; c < ncols; c++) {
