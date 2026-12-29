@@ -1,5 +1,6 @@
 #!/bin/sh
 # From the repository root, run sh tests/installed.sh with a single-config generator.
+# EXPORT_CASE saves public wallet output. Each argument is a case to replay on this node.
 set -eu
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/bloom-lrs.XXXXXXXX")
@@ -7,7 +8,8 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 work=$(cd "$work" && pwd)
 
-cmake -S . -B "$work/lib" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DBLOOM_LRS_BUILD_APP=ON
+cmake -S . -B "$work/lib" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+    -DBLOOM_LRS_BUILD_APP=ON -DBUILD_SHARED_LIBS="${BUILD_SHARED_LIBS:-OFF}"
 cmake --build "$work/lib" --parallel
 cmake --install "$work/lib" --prefix "$work/prefix"
 mv "$work/prefix" "$work/relocated"
@@ -72,4 +74,16 @@ node="$work/node/bloom-node"
     expect_no_tags 2 first alice.sig first missing.sig
     expect_no_tags 2 first alice.sig second
 )
+
+# Only exchange public data. Always run the locally built node.
+if [ -n "${EXPORT_CASE:-}" ]; then
+    mkdir "$EXPORT_CASE"
+    data="$work/data"
+    cp "$data/ring.bin" "$data/first" "$data/alice.sig" "$data/alice.tag" "$EXPORT_CASE/"
+fi
+for dir do
+    echo "Verifying wallet output from $dir"
+    "$node" "$dir/ring.bin" "$dir/first" "$dir/alice.sig" > "$work/received.tag"
+    cmp "$dir/alice.tag" "$work/received.tag"
+done
 echo "Installed wallet and node tests passed"
