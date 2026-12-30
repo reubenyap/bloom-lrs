@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "../src/gaussian.h"
+#include "../src/proof_io.h"
 #include "../src/wipe.h"
 #include "bloom/lrs.h"
 #include "hex.h"
@@ -182,6 +183,21 @@ int main(int argc, char** argv) {
                 CHECK(!verify(pp, ring, dg, msg2, s1)); // wrong message
                 CHECK(link(s1, s2));                   // same key, different messages
                 CHECK(!link(s1, s3));                  // different keys
+                if (set == 1 && k == 1 && sec128) {
+                    // Replay the same stream with the budget just below and exactly at success.
+                    SignStats limited;
+                    auto run = [&](unsigned limit, std::stop_token stop = {}) {
+                        return detail::sign_with_prefix(pp, ring, dg, ia, alice.sk, msg, seed_of(9, 1),
+                                                        {}, &limited, limit, stop);
+                    };
+                    CHECK(st.attempts > 1);
+                    CHECK(!run(st.attempts - 1) && limited.attempts == st.attempts - 1);
+                    const auto exact = run(st.attempts);
+                    CHECK(exact && exact->proof == s1.proof && exact->tag == s1.tag);
+                    std::stop_source stopped;
+                    stopped.request_stop();
+                    CHECK(!run(st.attempts, stopped.get_token()) && limited.attempts == 0);
+                }
                 if (set == 1 && k == 2) { // parallel fold and uneven Gaussian partitions
                     set_fold_threads(2);
                     CHECK(verify(pp, ring, dg, msg, s1));

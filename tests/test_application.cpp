@@ -164,6 +164,13 @@ int main() try {
     packet.push_back(0xff);
     const auto message = std::span(packet).subspan(1, msg.size());
     const auto signature = std::span(packet).subspan(1 + msg.size(), sig.size());
+    std::stop_source wallet;
+    CHECK(!ring.try_sign(0, signer, message, 0));
+    const auto signed_view = ring.try_sign(0, signer, message, std::nullopt, wallet.get_token());
+    CHECK(signed_view && decoded.verify(msg, *signed_view) == tag);
+    wallet.request_stop();
+    CHECK(!ring.try_sign(0, signer, message, 1, wallet.get_token()));
+    CHECK(invalid([&] { (void)ring.try_sign(1, signer, message, 0); }));
     CHECK(decoded.verify(msg, signature) == tag);
     CHECK(decoded.verify_view(message, signature) == tag);
     CHECK(decoded.verify(msg, ring.sign_view(0, signer, message)) == tag);

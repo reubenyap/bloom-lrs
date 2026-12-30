@@ -644,12 +644,13 @@ void set_signing_threads(unsigned n) {
 
 Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std::size_t index, const SecretKey& sk,
                const std::vector<uint8_t>& msg, const Seed& rnd, SignStats* stats) {
-    return detail::sign_with_prefix(pp, ring, digest, index, sk, msg, rnd, {}, stats);
+    return detail::sign_with_prefix(pp, ring, digest, index, sk, msg, rnd, {}, stats).value();
 }
 
-Signature detail::sign_with_prefix(const PublicParams& pp, const Ring& ring, const Seed& digest,
-                                   std::size_t index, const SecretKey& sk, std::span<const uint8_t> msg,
-                                   const Seed& rnd, std::vector<uint8_t> prefix, SignStats* stats) {
+std::optional<Signature> detail::sign_with_prefix(const PublicParams& pp, const Ring& ring, const Seed& digest,
+                                                 std::size_t index, const SecretKey& sk, std::span<const uint8_t> msg,
+                                                 const Seed& rnd, std::vector<uint8_t> prefix, SignStats* stats,
+                                                 std::optional<unsigned> max_attempts, std::stop_token stop) {
     const Params& P = pp.prm;
     const std::size_t k = P.k, m = P.m, m1 = P.m1, m2 = P.m2, N = P.N();
     if (ring.nd != P.n * D || ring.size() != N || index >= N) throw std::invalid_argument("ring does not match parameters");
@@ -669,8 +670,10 @@ Signature detail::sign_with_prefix(const PublicParams& pp, const Ring& ring, con
     Ctx C(pp);
     C.uq = lift_tag(sig.tag);
     const Poly one = const_poly(1);
-    for (unsigned attempt = 1;; attempt++) {
-        if (stats) stats->attempts = attempt;
+    if (stats) stats->attempts = 0;
+    for (unsigned completed = 0;; ++completed) {
+        if (max_attempts == completed || stop.stop_requested()) return std::nullopt;
+        if (stats) stats->attempts = completed + 1;
         Transcript tr = base;
         const bool neg = rng.uniform_mod(2);
         const uint32_t b = neg ? Q - 1 : 1;

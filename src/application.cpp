@@ -204,6 +204,11 @@ Bytes PreparedRing::sign(std::size_t index, const SigningKey& key, const Bytes& 
 }
 
 Bytes PreparedRing::sign_view(std::size_t index, const SigningKey& key, View message) const {
+    return try_sign(index, key, message, std::nullopt).value();
+}
+
+std::optional<Bytes> PreparedRing::try_sign(std::size_t index, const SigningKey& key, View message,
+                                            std::optional<unsigned> max_attempts, std::stop_token stop) const {
     const auto& pair = key.material().pair;
     const auto& ring = state_->ring;
     // Check membership without using the signer index as a memory offset.
@@ -215,16 +220,19 @@ Bytes PreparedRing::sign_view(std::size_t index, const SigningKey& key, View mes
     }
     if (index >= ring.size() || mismatch)
         throw std::invalid_argument("Signing key does not match ring position");
+    if (max_attempts == 0 || stop.stop_requested()) return std::nullopt;
 
     Seed rnd{};
     detail::WipeOnExit clear_rnd(rnd);
     randomize(rnd);
     auto sig = detail::sign_with_prefix(parameters(profile()), ring, state_->digest, index, pair.sk, message,
-                                        rnd, frame(sig_header(profile()), signature_prefix_size));
-    auto out = std::move(sig.proof);
+                                        rnd, frame(sig_header(profile()), signature_prefix_size),
+                                        nullptr, max_attempts, stop);
+    if (!sig) return std::nullopt;
+    auto out = std::move(sig->proof);
     if (out.size() <= signature_prefix_size || out.size() > max_signature_bytes)
         throw std::length_error("Proof outside the application profile");
-    pack(sig.tag, std::span(out).subspan(header_size, tag_size));
+    pack(sig->tag, std::span(out).subspan(header_size, tag_size));
     const auto size = std::uint32_t(out.size() - signature_prefix_size);
     for (unsigned i = 0; i < sizeof(size); ++i)
         out[length_offset + i] = std::uint8_t(size >> (8 * i));

@@ -11,6 +11,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <stop_token>
 #include <vector>
 
 namespace bloom::app {
@@ -116,6 +117,14 @@ public:
                                   std::span<const std::uint8_t> message) const;
     [[nodiscard]] std::optional<VerifiedTag> verify_view(std::span<const std::uint8_t> message,
                                                         std::span<const std::uint8_t> signature) const;
+
+    // Count the first attempt toward the limit. std::nullopt means no limit.
+    // Returns no signature on exhaustion or a stop observed before an attempt.
+    // An attempt already running can still succeed. Errors propagate as in sign_view.
+    [[nodiscard]] std::optional<Bytes> try_sign(std::size_t index, const SigningKey& key,
+                                                std::span<const std::uint8_t> message,
+                                                std::optional<unsigned> max_attempts,
+                                                std::stop_token stop = {}) const;
 
 private:
     static PreparedRing prepare(Profile profile, auto key_at);

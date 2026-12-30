@@ -122,6 +122,25 @@ methods and the original `sign` and `verify` hash the same bytes without a
 message-sized copy. For a fixed profile, extra memory is independent of message
 length. Hashing time still grows with length, so set an input limit locally.
 
+### Limiting wallet work
+
+Use `try_sign` to cap the number of attempts for one call. For example, a
+wallet worker with a C++20 stop token can use
+
+```cpp
+auto signature = ring.try_sign(index, key, message, 8, stop_token);
+```
+
+The limit includes the first attempt. Pass `std::nullopt` for cancellation
+without a cap, or omit the token for a cap alone. After key and index validation,
+a zero limit or an already requested stop skips the OS randomness request.
+The signer checks for a stop before each attempt. An attempt in progress can
+still succeed, so the limit gives no wall-clock deadline.
+
+Exhaustion and cancellation return an empty optional. Input and system errors
+still throw. A new call uses fresh randomness. Existing `sign` and `sign_view`
+calls retain their unlimited retry behavior.
+
 ## Application contract v1
 
 The stable C++ surface is [`bloom::app`](../include/bloom/application.h).
