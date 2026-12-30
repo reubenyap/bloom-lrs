@@ -164,6 +164,13 @@ int main() try {
     packet.push_back(0xff);
     const auto message = std::span(packet).subspan(1, msg.size());
     const auto signature = std::span(packet).subspan(1 + msg.size(), sig.size());
+    std::atomic_bool cancel{false};
+    CHECK(!ring.try_sign(0, signer, message, 0));
+    const auto signed_view = ring.try_sign(0, signer, message, std::nullopt, &cancel);
+    CHECK(signed_view && decoded.verify(msg, *signed_view) == tag);
+    cancel.store(true);
+    CHECK(!ring.try_sign(0, signer, message, 1, &cancel));
+    CHECK(invalid([&] { (void)ring.try_sign(1, signer, message, 0); }));
     CHECK(decoded.verify(msg, signature) == tag);
     CHECK(decoded.verify_view(message, signature) == tag);
     CHECK(decoded.verify(msg, ring.sign_view(0, signer, message)) == tag);

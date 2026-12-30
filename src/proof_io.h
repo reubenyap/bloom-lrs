@@ -2,6 +2,8 @@
 #pragma once
 #include "bloom/lrs.h"
 
+#include <atomic>
+#include <optional>
 #include <span>
 
 namespace bloom::detail {
@@ -15,9 +17,11 @@ inline uint32_t selection_mask(std::size_t position, std::size_t selected) {
 }
 
 // The returned proof vector starts with the supplied prefix, followed by the raw proof.
-Signature sign_with_prefix(const PublicParams& pp, const Ring& ring, const Seed& digest,
-                           std::size_t index, const SecretKey& sk, std::span<const uint8_t> msg,
-                           const Seed& rnd, std::vector<uint8_t> prefix, SignStats* stats = nullptr);
+std::optional<Signature> sign_with_prefix(const PublicParams& pp, const Ring& ring, const Seed& digest,
+                                         std::size_t index, const SecretKey& sk, std::span<const uint8_t> msg,
+                                         const Seed& rnd, std::vector<uint8_t> prefix, SignStats* stats,
+                                         std::optional<unsigned> max_attempts = {},
+                                         const std::atomic_bool* cancel = nullptr);
 
 // Both fields are borrowed only for the duration of verify_view.
 struct SignatureView {
