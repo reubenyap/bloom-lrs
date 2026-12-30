@@ -106,6 +106,22 @@ without parsing signatures. The demo starts with an empty set each run.
 The caller selects acceptable snapshots and handles spent history and rollback.
 Treat local exceptions separately from a verification result of `std::nullopt`.
 
+### Message slices
+
+Use `sign_view` and `verify_view` for a contiguous message already in a packet.
+Validate the offset and length against the packet size before taking the slice.
+
+```cpp
+auto message = std::span(packet).subspan(offset, length);
+auto signature = ring.sign_view(index, key, message);
+auto tag = ring.verify_view(message, signature);
+```
+
+Keep the input bytes alive and unchanged until each call returns. Both these
+methods and the original `sign` and `verify` hash the same bytes without a
+message-sized copy. For a fixed profile, extra memory is independent of message
+length. Hashing time still grows with length, so set an input limit locally.
+
 ## Application contract v1
 
 The stable C++ surface is [`bloom::app`](../include/bloom/application.h).

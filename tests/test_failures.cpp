@@ -2,23 +2,26 @@
 #include <bloom/application.h>
 
 #include <cerrno>
+#include <cstdint>
 #include <cstdlib>
 #include <new>
 #include <stdexcept>
 #include <system_error>
-#include <utility>
 
 using namespace bloom::app;
 
-extern "C" int __wrap_getentropy(void*, std::size_t) {
+static bool fail_entropy = true;
+extern "C" int __real_getentropy(void*, std::size_t);
+extern "C" int __wrap_getentropy(void* buffer, std::size_t size) {
+    if (!fail_entropy) return __real_getentropy(buffer, size);
     errno = EIO;
     return -1;
 }
 
-static thread_local bool fail_next_allocation = false;
+static thread_local std::size_t max_allocation = SIZE_MAX;
 
 void* operator new(std::size_t size) {
-    if (std::exchange(fail_next_allocation, false)) throw std::bad_alloc();
+    if (size > max_allocation) throw std::bad_alloc();
     if (auto* p = std::malloc(size ? size : 1)) return p;
     throw std::bad_alloc();
 }
@@ -50,10 +53,18 @@ int main() {
     const auto ring = PreparedRing::from_keys(keys);
     expect_entropy_error([&] { (void)ring.sign(keys.size() - 1, signer, {}); });
 
+    // Allocate the input first, then disallow a second message-sized allocation.
+    fail_entropy = false;
+    const Bytes message(4 * 1024 * 1024, 0x5a);
+    max_allocation = message.size() - 1;
+    const auto signature = ring.sign(keys.size() - 1, signer, message);
+    if (!ring.verify(message, signature)) throw std::runtime_error("Large message failed");
+
     // A failed export must leave the original key usable.
-    fail_next_allocation = true;
+    max_allocation = 0;
     try { (void)signer.backup(); }
     catch (const std::bad_alloc&) {
+        max_allocation = SIZE_MAX;
         if (signer.backup() != backup) throw std::runtime_error("Key changed after failed backup");
         return 0;
     }

@@ -131,14 +131,14 @@ void put_polys(std::vector<uint8_t>& out, const PolyVec& v) {
 
 struct Transcript {
     Seed st{};
-    void absorb(uint8_t label, const std::vector<uint8_t>& data) {
+    void absorb(uint8_t label, const std::vector<uint8_t>& data, std::span<const uint8_t> message = {}) {
         std::vector<uint8_t> in;
         in.reserve(st.size() + 1 + data.size());
         WipeOnExit clear_input(in);
         in.insert(in.end(), st.begin(), st.end());
         in.push_back(label);
         in.insert(in.end(), data.begin(), data.end());
-        Shake128(in).squeeze(st);
+        Shake128(in, {}, message).squeeze(st);
     }
     void absorb(uint8_t label, const PolyVec& v) { std::vector<uint8_t> b; put_polys(b, v); absorb(label, b); }
     Shake128 challenge(uint8_t label) const {
@@ -518,16 +518,16 @@ struct Ctx {
 };
 
 Transcript statement(const PublicParams& pp, const Seed& digest, const std::vector<uint16_t>& tag,
-                     const std::vector<uint8_t>& msg) {
+                     std::span<const uint8_t> msg) {
     const Params& P = pp.prm;
     std::vector<uint8_t> in = {'B', 'L', 'O', 'O', 'M', '-', 'L', 'R', 'S', 0, uint8_t(P.set), uint8_t(P.k), P.sec128};
     in.insert(in.end(), pp.seed.begin(), pp.seed.end());
     in.insert(in.end(), digest.begin(), digest.end());
     for (auto c : tag) { in.push_back(uint8_t(c)); in.push_back(uint8_t(c >> 8)); }
     for (int i = 0; i < 8; i++) in.push_back(uint8_t(uint64_t(msg.size()) >> (8 * i)));
-    in.insert(in.end(), msg.begin(), msg.end());
+    // The message follows its length in the same SHAKE input, without a staging copy.
     Transcript tr;
-    tr.absorb(0, in);
+    tr.absorb(0, in, msg);
     return tr;
 }
 
@@ -648,7 +648,7 @@ Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std
 }
 
 Signature detail::sign_with_prefix(const PublicParams& pp, const Ring& ring, const Seed& digest,
-                                   std::size_t index, const SecretKey& sk, const std::vector<uint8_t>& msg,
+                                   std::size_t index, const SecretKey& sk, std::span<const uint8_t> msg,
                                    const Seed& rnd, std::vector<uint8_t> prefix, SignStats* stats) {
     const Params& P = pp.prm;
     const std::size_t k = P.k, m = P.m, m1 = P.m1, m2 = P.m2, N = P.N();
@@ -849,13 +849,12 @@ bool verify(const PublicParams& pp, const Ring& ring, const Seed& digest, const 
 }
 
 bool detail::verify_view(const PublicParams& pp, const Ring& ring, const Seed& digest,
-                         const std::vector<uint8_t>& msg, SignatureView sig) {
+                         std::span<const uint8_t> msg, SignatureView sig) {
     const Params& P = pp.prm;
     const std::size_t k = P.k, m1 = P.m1, m2 = P.m2, N = P.N();
     if (ring.nd != P.n * D || ring.size() != N || sig.tag.size() != P.nB * D) return false;
     for (auto c : sig.tag) if (c >= bloom::P) return false;
     const Rows rw{k};
-    Transcript tr = statement(pp, digest, sig.tag, msg);
     Ctx C(pp);
     C.uq = lift_tag(sig.tag);
 
@@ -876,6 +875,8 @@ bool detail::verify_view(const PublicParams& pp, const Ring& ring, const Seed& d
     if (norm2(z2) > 2 * m2 * D * P.s2sq) return false;                  // ||z2|| <= s2 sqrt(2 m2 d)
     if (TB2_DEN * norm2(z3) > TB2_NUM * RP * P.s3sq) return false;      // ||z3|| <= 1.64 sqrt(256) s3
 
+    // Check proof encoding and bounds before reading a potentially large message.
+    Transcript tr = statement(pp, digest, sig.tag, msg);
     tr.absorb(10, tA);
     tr.absorb(11, tb_ty);
     C.draw_R(tr);

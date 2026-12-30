@@ -21,6 +21,9 @@ auto ring = PreparedRing::decode(ring_bytes_from_local_state, Profile::ring_4096
 auto tag = ring.verify(message, signature);  // std::nullopt for an invalid signature
 ```
 
+Signing and verification read the message directly from the caller's buffer.
+For a message inside a larger packet, use [`sign_view` and `verify_view`](examples/README.md#message-slices).
+
 ## Wallet and node demo
 
 Run `sh tests/installed.sh` from the repository root for an end-to-end check. It installs
