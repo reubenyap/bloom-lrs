@@ -62,6 +62,14 @@ jobs:
           -DBUILD_SHARED_LIBS=${{ matrix.shared }} -DBLOOM_LRS_BUILD_APP=${{ matrix.app }}
       - run: cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure --no-tests=error
+      - name: Test the relocated core-only package
+        if: matrix.app == 'OFF'
+        run: |
+          cmake --install build --prefix "$PWD/stage"
+          mv stage relocated
+          cmake -S tests/installed-core -B consumer -Dprefix="$PWD/relocated"
+          cmake --build consumer
+          ./consumer/core
 
   interop:
     needs: test
