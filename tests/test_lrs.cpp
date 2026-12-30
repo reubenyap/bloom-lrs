@@ -11,7 +11,6 @@
 #include "hex.h"
 
 #include <array>
-#include <filesystem>
 #include <fstream>
 #include <iterator>
 
@@ -95,11 +94,11 @@ static Ring make_ring(const PublicParams& pp, const std::vector<std::pair<std::s
 
 // Replay the historical signature first, then check the current signer. See vectors/README.md.
 static void check_reference_signature() {
-    const auto path = std::filesystem::path(__FILE__).parent_path() / "vectors/set1-k1.sig";
+    constexpr auto path = "tests/vectors/set1-k1.sig";
     std::ifstream file(path, std::ios::binary);
     std::array<uint8_t, 19942> bytes;
     if (!file.read(reinterpret_cast<char*>(bytes.data()), bytes.size()) || file.peek() != EOF) {
-        std::fprintf(stderr, "Missing or wrong-sized reference signature: %s\n", path.string().c_str());
+        std::fprintf(stderr, "Missing or wrong-sized reference signature: %s\n", path);
         ++failures;
         return;
     }

@@ -36,6 +36,8 @@ target_compile_options(bloom_lrs PRIVATE -Wall -Wextra)
 set_source_files_properties(src/lrs.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 
 if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
+  # Keep the same relative path for CTest and direct runs from the source tree.
+  configure_file(tests/vectors/set1-k1.sig tests/vectors/set1-k1.sig COPYONLY)
   add_executable(test_arith tests/test_arith.cpp)
   target_link_libraries(test_arith PRIVATE bloom::lrs)
   add_test(NAME arith COMMAND test_arith)

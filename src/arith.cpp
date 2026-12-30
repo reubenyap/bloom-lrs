@@ -57,7 +57,7 @@ namespace {
 
 constexpr uint32_t NP[3] = {2013265921, 1811939329, 2113929217}; // primes = 1 mod 128, < 2^31
 
-uint32_t powmod(uint64_t b, uint64_t e, uint32_t p) {
+constexpr uint32_t powmod(uint64_t b, uint64_t e, uint32_t p) {
     uint64_t r = 1;
     for (b %= p; e; e >>= 1, b = b * b % p) if (e & 1) r = r * b % p;
     return uint32_t(r);
@@ -68,7 +68,7 @@ struct NttTables {
     uint32_t inv_p0_mod_p1, inv_p0p1_mod_p2, p0p1_mod_q;
     unsigned __int128 half;
     uint32_t P_mod_q;
-    NttTables() {
+    constexpr NttTables() {
         for (int i = 0; i < 3; i++) {
             const uint32_t p = NP[i];
             uint32_t psi = 0;
@@ -92,7 +92,7 @@ struct NttTables {
         P_mod_q = uint32_t(P % Q);
     }
 };
-const NttTables T;
+constexpr NttTables T;
 
 // Shoup multiplication by a fixed w with wq = floor(w 2^32 / p): a * w mod p for a < 2^32, p < 2^31.
 template <uint32_t p>

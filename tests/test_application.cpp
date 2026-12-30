@@ -6,7 +6,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <set>
@@ -33,8 +32,12 @@ static Bytes fixture(std::size_t id) {
     return bytes;
 }
 
+// A static consumer can restore a key before main runs.
+static const auto early_key = SigningKey::restore(fixture(1)).public_key();
+
 int main() try {
     const auto signer = SigningKey::restore(fixture(1));
+    CHECK(early_key == signer.public_key());
     CHECK(signer.backup() == fixture(1));
     CHECK(shake_hex(signer.public_key()) == "2c7c0a5e328273014102d5a4f732720959012a561defb4cec34dee281d692b1d");
     auto backup = signer.backup();
@@ -57,7 +60,8 @@ int main() try {
     CHECK(decoded.encode() == encoded);
 
     // Exercise the public decoder on the complete historical signature, including its header.
-    std::ifstream file(std::filesystem::path(__FILE__).parent_path() / "vectors/set1-k1.sig", std::ios::binary);
+    std::ifstream file("tests/vectors/set1-k1.sig", std::ios::binary);
+    CHECK(file.is_open());
     const Bytes historical(std::istreambuf_iterator<char>{file}, {});
     CHECK(decoded.verify({'B', 'L', 0, 'O', 'M'}, historical));
 
