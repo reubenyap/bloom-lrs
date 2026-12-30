@@ -6,6 +6,21 @@ A portable C++20 implementation and benchmark suite for the BLOOM-based lattice 
 Status: complete sign / verify / link for parameter sets 0, I and II at both proof-system security levels,
 with correctness tests. Research code: not constant time, not audited.
 
+## Application API v1
+
+Use [`<bloom/application.h>`](include/bloom/application.h) for wallet and node
+integration. The [v1 contract](examples/README.md#application-contract-v1) covers
+the C++ source API and serialized bytes. The low-level research headers and
+binary ABI are outside that guarantee. Rebuild consumers with matching headers.
+
+Choose a profile locally when preparing a ring. Existing calls default to 512 keys.
+
+```cpp
+using namespace bloom::app;
+auto ring = PreparedRing::decode(ring_bytes_from_local_state, Profile::ring_4096);
+auto tag = ring.verify(message, signature);  // std::nullopt for an invalid signature
+```
+
 ## Wallet and node demo
 
 Run `sh tests/installed.sh` from the repository root for an end-to-end check. It installs
@@ -13,9 +28,8 @@ the library, moves the installation, and builds two independent C++ projects. Th
 restores test keys and signs binary messages. The node verifies the signatures without
 the keys and returns a linkability tag only on success.
 
-See [the walkthrough and file formats](examples/README.md) and the
-[application header](include/bloom/application.h). This experimental profile uses
-512 keys and unencrypted test backups. Never use it for real funds.
+The [demos](examples/README.md) use the 512-key profile and unencrypted test
+backups. Never use them for real funds.
 
 ## Build, test, benchmark
 

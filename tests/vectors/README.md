@@ -1,4 +1,4 @@
-# Set I verification fixture
+# Set I verification fixtures
 
 `test_lrs` replays [set1-k1.sig](set1-k1.sig) for `max_k >= 1`. The verifier must
 accept this previously generated signature and reject a truncated message or a
@@ -25,12 +25,21 @@ The 19,942 bytes are the header `42 4c 52 53 01 03 01 00`, 128 little-endian
 proof bytes. The file's SHA-256 is
 `6c31791a522eca083d8871795b82f6d5bb712fb434d3179f0cfca2c2ee5f0f27`.
 
+## Profile 2
+
+[`set1-k2.sig`](set1-k2.sig) uses the low-level signer from
+[PR #13 at 1b8fa37](https://github.com/reubenyap/bloom-lrs/commit/1b8fa379c9057f462ea6512fe2b5772f41c7f26b2da4e52dbaf31ad16de6234f)
+with the same inputs except for `k = 2` and keys 1 through 4,096.
+The [v1 header](../../examples/README.md#serialization) has profile ID 2.
+The tag matches profile 1. The 20,437-byte file has SHA-256
+`fc888b54a68c677dad3a547e58601e54ba4ed5eb0ed3735a177af2eafda83b3d`.
+
 ## Current signer and wallet
 
 Using the same inputs, [test_lrs](../test_lrs.cpp) checks the ring digest,
 the current raw proof and the historical tag. [test_application](../test_application.cpp)
-restores the same 512 keys and checks key 1, the complete ring file and key 1's
-verified tag. The tests compare the first 32 bytes of SHAKE128 for each large
+checks both ring encodings and both fixtures through the public API, including
+tag equality across profiles. The tests compare the first 32 bytes of SHAKE128 for each large
 byte string. Wallet signatures still use fresh randomness.
 
 To replay a fresh static wallet's output on a shared-library node, run these

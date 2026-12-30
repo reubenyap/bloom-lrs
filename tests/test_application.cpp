@@ -32,6 +32,50 @@ static Bytes fixture(std::size_t id) {
     return bytes;
 }
 
+static Bytes signature_file(const char* path) {
+    std::ifstream file(path, std::ios::binary);
+    CHECK(file.is_open());
+    return Bytes(std::istreambuf_iterator<char>{file}, {});
+}
+
+static PreparedRing read_ring(const Bytes& bytes, Profile profile = Profile::ring_512) {
+    std::istringstream input(std::string(bytes.begin(), bytes.end()));
+    return PreparedRing::read(input, profile);
+}
+
+static void check_profiles(const PreparedRing& small, std::vector<PublicKey> keys) {
+    constexpr auto large = Profile::ring_4096;
+    static_assert(format_version == 1 && key_count(large) == 4096 && encoded_ring_size(large) == 1048584);
+    CHECK(small.profile() == Profile::ring_512);
+    CHECK(invalid([&] { PreparedRing::from_keys(keys, large); }));
+    CHECK(invalid([&] { PreparedRing::from_keys(keys, Profile{99}); }));
+    for (auto i = keys.size() + 1; i <= key_count(large); ++i)
+        keys.push_back(SigningKey::restore(fixture(i)).public_key());
+
+    auto encoded = PreparedRing::from_keys(keys, large).encode();
+    CHECK(shake_hex(encoded) == "1f3cec20f3076fdc76fdd72181f8ce49bbe113cc141fa4f5bb26055b5b4645a3");
+    const auto ring = PreparedRing::decode(encoded, large);
+    CHECK(ring.profile() == large && read_ring(encoded, large).encode() == encoded);
+    CHECK(invalid([&] { PreparedRing::decode(encoded); }));
+    CHECK(invalid([&] { read_ring(encoded); }));
+    encoded[6] = 1;
+    CHECK(invalid([&] { PreparedRing::decode(encoded, large); }));
+    CHECK(invalid([&] { read_ring(encoded, large); }));
+
+    // The same key links across profiles. Each proof belongs to just one ring.
+    const Bytes msg{'B', 'L', 0, 'O', 'M'};
+    const auto first = signature_file("tests/vectors/set1-k1.sig");
+    const auto second = signature_file("tests/vectors/set1-k2.sig");
+    const auto tag = small.verify(msg, first);
+    CHECK(tag && ring.verify(msg, second) == tag);
+    CHECK(!small.verify(msg, second) && !ring.verify(msg, first));
+    const auto last = SigningKey::restore(fixture(keys.size()));
+    auto sig = ring.sign(keys.size() - 1, last, msg);
+    CHECK(sig.size() > signature_prefix_size && sig[6] == 2 && ring.verify(msg, sig));
+    sig[6] = 1;
+    CHECK(!ring.verify(msg, sig));
+}
+
 // A static consumer can restore a key before main runs.
 static const auto early_key = SigningKey::restore(fixture(1)).public_key();
 
@@ -42,6 +86,9 @@ int main() try {
     CHECK(shake_hex(signer.public_key()) == "2c7c0a5e328273014102d5a4f732720959012a561defb4cec34dee281d692b1d");
     auto backup = signer.backup();
     backup[4] = 2; // unsupported version
+    CHECK(invalid([&] { (void)SigningKey::restore(backup); }));
+    backup = signer.backup();
+    backup[6] = 2; // both profiles retain the original key format
     CHECK(invalid([&] { (void)SigningKey::restore(backup); }));
     backup = signer.backup();
     backup.pop_back();
@@ -59,16 +106,7 @@ int main() try {
     const auto decoded = PreparedRing::decode(encoded);
     CHECK(decoded.encode() == encoded);
 
-    // Exercise the public decoder on the complete historical signature, including its header.
-    std::ifstream file("tests/vectors/set1-k1.sig", std::ios::binary);
-    CHECK(file.is_open());
-    const Bytes historical(std::istreambuf_iterator<char>{file}, {});
-    CHECK(decoded.verify({'B', 'L', 0, 'O', 'M'}, historical));
-
-    auto read_ring = [](const Bytes& bytes) {
-        std::istringstream input(std::string(bytes.begin(), bytes.end()));
-        return PreparedRing::read(input);
-    };
+    check_profiles(decoded, keys);
     const auto streamed = read_ring(encoded);
     CHECK(streamed.encode() == encoded); // stream has already been destroyed
     auto short_ring = encoded;

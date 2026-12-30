@@ -17,21 +17,30 @@ namespace {
 
 using View = std::span<const std::uint8_t>;
 using Header = std::array<std::uint8_t, header_size>;
-constexpr Header header(std::uint8_t kind) {
-    return {'B', 'L', 'R', 'S', 1, kind, 1, 0}; // magic, version, kind, profile, reserved
+constexpr Header header(std::uint8_t kind, Profile profile) {
+    return {'B', 'L', 'R', 'S', format_version, kind, std::uint8_t(profile), 0};
 }
-constexpr auto wallet_header = header(1);
-constexpr auto ring_header = header(2);
-constexpr auto sig_header = header(3);
+// Both profiles use the original Set I keys and backup encoding.
+constexpr auto wallet_header = header(1, Profile::ring_512);
+constexpr auto ring_header(Profile profile) { return header(2, profile); }
+constexpr auto sig_header(Profile profile) { return header(3, profile); }
 constexpr std::size_t width = 2 * D; // Set I has n = nB = 2.
 constexpr std::size_t length_offset = header_size + tag_size;
 static_assert(tag_size == 2 * width);
 static_assert(wallet_size == header_size + Seed{}.size());
 
-const PublicParams& profile() {
-    // Public setup, fixed locally by both programs. No parameter negotiation from input.
-    static const auto pp = setup(make_params(1, 1, true), Seed{'B', 'L', 'R', 'S', 1});
+template<unsigned K>
+const PublicParams& parameters() {
+    static const auto pp = setup(make_params(1, K, true), Seed{'B', 'L', 'R', 'S', 1});
     return pp;
+}
+
+const PublicParams& parameters(Profile profile) {
+    switch (profile) {
+    case Profile::ring_512: return parameters<1>();
+    case Profile::ring_4096: return parameters<2>();
+    }
+    throw std::invalid_argument("Unknown ring profile");
 }
 
 void randomize(Seed& seed) {
@@ -79,7 +88,7 @@ struct SigningKey::Material {
 };
 
 SigningKey::SigningKey(std::unique_ptr<Material> key) : key_(std::move(key)) {
-    key_->pair = keygen(profile(), key_->seed);
+    key_->pair = keygen(parameters(Profile::ring_512), key_->seed);
 }
 
 SigningKey::SigningKey(SigningKey&&) noexcept = default;
@@ -119,20 +128,25 @@ PublicKey SigningKey::public_key() const {
 }
 
 struct PreparedRing::State {
+    Profile profile;
     Ring ring;
     Seed digest;
 };
 
 PreparedRing::PreparedRing(std::shared_ptr<const State> state) : state_(std::move(state)) {}
 
-PreparedRing PreparedRing::prepare(auto key_at) {
+Profile PreparedRing::profile() const noexcept { return state_->profile; }
+
+PreparedRing PreparedRing::prepare(Profile profile, auto key_at) {
+    const auto count = key_count(profile);
     auto state = std::make_shared<State>();
+    state->profile = profile;
     state->ring.nd = width;
-    state->ring.coeffs.resize(ring_size * width);
+    state->ring.coeffs.resize(count * width);
 
     // Each input key may be overwritten on the next read. Only keep views into the final ring.
-    std::array<std::span<const uint16_t>, ring_size> keys;
-    for (std::size_t i = 0; i < ring_size; ++i) {
+    std::vector<std::span<const uint16_t>> keys(count);
+    for (std::size_t i = 0; i < count; ++i) {
         auto point = std::span(state->ring.coeffs).subspan(i * width, width);
         const View key = key_at(i);
         if (!unpack(key, point) || std::ranges::equal(key, PublicKey{}))
@@ -148,19 +162,19 @@ PreparedRing PreparedRing::prepare(auto key_at) {
     return PreparedRing(std::move(state));
 }
 
-PreparedRing PreparedRing::from_keys(std::span<const PublicKey> keys) {
-    if (keys.size() != ring_size) throw std::invalid_argument("Wrong number of public keys");
-    return prepare([&](std::size_t i) -> View { return keys[i]; });
+PreparedRing PreparedRing::from_keys(std::span<const PublicKey> keys, Profile profile) {
+    if (keys.size() != key_count(profile)) throw std::invalid_argument("Wrong number of public keys");
+    return prepare(profile, [&](std::size_t i) -> View { return keys[i]; });
 }
 
-PreparedRing PreparedRing::decode(View encoded) {
-    if (encoded.size() != ring_bytes || !matches(encoded, ring_header))
+PreparedRing PreparedRing::decode(View encoded, Profile profile) {
+    if (encoded.size() != encoded_ring_size(profile) || !matches(encoded, ring_header(profile)))
         throw std::invalid_argument("Invalid ring encoding");
     constexpr auto size = PublicKey{}.size();
-    return prepare([&](std::size_t i) { return encoded.subspan(header_size + i * size, size); });
+    return prepare(profile, [&](std::size_t i) { return encoded.subspan(header_size + i * size, size); });
 }
 
-PreparedRing PreparedRing::read(std::istream& input) {
+PreparedRing PreparedRing::read(std::istream& input, Profile profile) {
     auto read_exact = [&](std::span<std::uint8_t> bytes) {
         input.read(reinterpret_cast<char*>(bytes.data()), bytes.size());
         if (input.bad()) throw std::ios_base::failure("Cannot read ring");
@@ -168,10 +182,10 @@ PreparedRing PreparedRing::read(std::istream& input) {
     };
     Header header;
     read_exact(header);
-    if (header != ring_header) throw std::invalid_argument("Invalid ring header");
+    if (header != ring_header(profile)) throw std::invalid_argument("Invalid ring header");
 
     PublicKey key;
-    auto ring = prepare([&](std::size_t) -> View {
+    auto ring = prepare(profile, [&](std::size_t) -> View {
         read_exact(key);
         return key;
     });
@@ -181,7 +195,7 @@ PreparedRing PreparedRing::read(std::istream& input) {
 }
 
 Bytes PreparedRing::encode() const {
-    auto out = frame(ring_header, ring_bytes);
+    auto out = frame(ring_header(profile()), encoded_ring_size(profile()));
     pack(state_->ring.coeffs, std::span(out).subspan(header_size));
     return out;
 }
@@ -189,17 +203,17 @@ Bytes PreparedRing::encode() const {
 Bytes PreparedRing::sign(std::size_t index, const SigningKey& key, const Bytes& message) const {
     const auto& pair = key.material().pair;
     const auto& ring = state_->ring;
-    if (index >= ring_size || !std::equal(pair.pk.begin(), pair.pk.end(), ring.coeffs.begin() + index * width))
+    if (index >= ring.size() || !std::equal(pair.pk.begin(), pair.pk.end(), ring.coeffs.begin() + index * width))
         throw std::invalid_argument("Signing key does not match ring position");
 
     Seed rnd{};
     detail::WipeOnExit clear_rnd(rnd);
     randomize(rnd);
-    auto sig = detail::sign_with_prefix(profile(), ring, state_->digest, index, pair.sk, message,
-                                        rnd, frame(sig_header, signature_prefix_size));
+    auto sig = detail::sign_with_prefix(parameters(profile()), ring, state_->digest, index, pair.sk, message,
+                                        rnd, frame(sig_header(profile()), signature_prefix_size));
     auto out = std::move(sig.proof);
     if (out.size() <= signature_prefix_size || out.size() > max_signature_bytes)
-        throw std::length_error("Proof outside the demo profile");
+        throw std::length_error("Proof outside the application profile");
     pack(sig.tag, std::span(out).subspan(header_size, tag_size));
     const auto size = std::uint32_t(out.size() - signature_prefix_size);
     for (unsigned i = 0; i < sizeof(size); ++i)
@@ -208,7 +222,8 @@ Bytes PreparedRing::sign(std::size_t index, const SigningKey& key, const Bytes& 
 }
 
 std::optional<VerifiedTag> PreparedRing::verify(const Bytes& message, View encoded) const {
-    if (encoded.size() <= signature_prefix_size || encoded.size() > max_signature_bytes || !matches(encoded, sig_header))
+    if (encoded.size() <= signature_prefix_size || encoded.size() > max_signature_bytes ||
+        !matches(encoded, sig_header(profile())))
         return std::nullopt;
     std::uint32_t size = 0;
     for (unsigned i = 0; i < sizeof(size); ++i)
@@ -219,7 +234,7 @@ std::optional<VerifiedTag> PreparedRing::verify(const Bytes& message, View encod
     std::vector<std::uint16_t> coefficients(width);
     if (!unpack(tag, coefficients)) return std::nullopt;
     const detail::SignatureView sig{coefficients, encoded.subspan(signature_prefix_size)};
-    if (!detail::verify_view(profile(), state_->ring, state_->digest, message, sig)) return std::nullopt;
+    if (!detail::verify_view(parameters(profile()), state_->ring, state_->digest, message, sig)) return std::nullopt;
 
     std::array<std::uint8_t, tag_size> value;
     std::copy(tag.begin(), tag.end(), value.begin());
