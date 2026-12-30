@@ -208,7 +208,7 @@ Bytes PreparedRing::sign_view(std::size_t index, const SigningKey& key, View mes
 }
 
 std::optional<Bytes> PreparedRing::try_sign(std::size_t index, const SigningKey& key, View message,
-                                            std::optional<unsigned> max_attempts, std::stop_token stop) const {
+                                            std::optional<unsigned> max_attempts, const std::atomic_bool* cancel) const {
     const auto& pair = key.material().pair;
     const auto& ring = state_->ring;
     // Check membership without using the signer index as a memory offset.
@@ -220,14 +220,14 @@ std::optional<Bytes> PreparedRing::try_sign(std::size_t index, const SigningKey&
     }
     if (index >= ring.size() || mismatch)
         throw std::invalid_argument("Signing key does not match ring position");
-    if (max_attempts == 0 || stop.stop_requested()) return std::nullopt;
+    if (max_attempts == 0 || (cancel && cancel->load())) return std::nullopt;
 
     Seed rnd{};
     detail::WipeOnExit clear_rnd(rnd);
     randomize(rnd);
     auto sig = detail::sign_with_prefix(parameters(profile()), ring, state_->digest, index, pair.sk, message,
                                         rnd, frame(sig_header(profile()), signature_prefix_size),
-                                        nullptr, max_attempts, stop);
+                                        nullptr, max_attempts, cancel);
     if (!sig) return std::nullopt;
     auto out = std::move(sig->proof);
     if (out.size() <= signature_prefix_size || out.size() > max_signature_bytes)

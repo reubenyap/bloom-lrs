@@ -53,10 +53,9 @@ int main() {
     const auto ring = PreparedRing::from_keys(keys);
     expect_entropy_error([&] { (void)ring.sign(keys.size() - 1, signer, {}); });
     expect_entropy_error([&] { (void)ring.try_sign(keys.size() - 1, signer, {}, 1); });
-    std::stop_source stopped;
-    stopped.request_stop();
+    const std::atomic_bool stopped{true};
     if (ring.try_sign(keys.size() - 1, signer, {}, 0) ||
-        ring.try_sign(keys.size() - 1, signer, {}, 1, stopped.get_token()))
+        ring.try_sign(keys.size() - 1, signer, {}, 1, &stopped))
         throw std::runtime_error("Expected signing to stop before requesting entropy");
 
     // Allocate the input first, then disallow a second message-sized allocation.

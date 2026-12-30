@@ -650,7 +650,7 @@ Signature sign(const PublicParams& pp, const Ring& ring, const Seed& digest, std
 std::optional<Signature> detail::sign_with_prefix(const PublicParams& pp, const Ring& ring, const Seed& digest,
                                                  std::size_t index, const SecretKey& sk, std::span<const uint8_t> msg,
                                                  const Seed& rnd, std::vector<uint8_t> prefix, SignStats* stats,
-                                                 std::optional<unsigned> max_attempts, std::stop_token stop) {
+                                                 std::optional<unsigned> max_attempts, const std::atomic_bool* cancel) {
     const Params& P = pp.prm;
     const std::size_t k = P.k, m = P.m, m1 = P.m1, m2 = P.m2, N = P.N();
     if (ring.nd != P.n * D || ring.size() != N || index >= N) throw std::invalid_argument("ring does not match parameters");
@@ -672,7 +672,7 @@ std::optional<Signature> detail::sign_with_prefix(const PublicParams& pp, const 
     const Poly one = const_poly(1);
     if (stats) stats->attempts = 0;
     for (unsigned completed = 0;; ++completed) {
-        if (max_attempts == completed || stop.stop_requested()) return std::nullopt;
+        if (max_attempts == completed || (cancel && cancel->load())) return std::nullopt;
         if (stats) stats->attempts = completed + 1;
         Transcript tr = base;
         const bool neg = rng.uniform_mod(2);

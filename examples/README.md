@@ -124,16 +124,19 @@ length. Hashing time still grows with length, so set an input limit locally.
 
 ### Limiting wallet work
 
-Use `try_sign` to cap the number of attempts for one call. For example, a
-wallet worker with a C++20 stop token can use
+Use `try_sign` to cap the number of attempts for one call. A wallet can
+also pass a cancellation flag shared with its worker.
 
 ```cpp
-auto signature = ring.try_sign(index, key, message, 8, stop_token);
+std::atomic_bool cancel{false};
+auto signature = ring.try_sign(index, key, message, 8, &cancel);
 ```
 
 The limit includes the first attempt. Pass `std::nullopt` for cancellation
-without a cap, or omit the token for a cap alone. After key and index validation,
-a zero limit or an already requested stop skips the OS randomness request.
+without a cap, or omit the flag for a cap alone. Keep the flag alive until
+the call returns. To cancel, set it to true from another thread and leave it
+set. After key and index validation, a zero limit or an already requested
+stop skips the OS randomness request.
 The signer checks for a stop before each attempt. An attempt in progress can
 still succeed, so the limit gives no wall-clock deadline.
 
