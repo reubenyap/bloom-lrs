@@ -71,6 +71,16 @@ static void check_cleanup() {
     }
     CHECK(bytes == std::vector<uint8_t>(32));
 
+    SecretKey key{std::vector<uint8_t>(32, 1)};
+    const auto copy = key;
+    key.wipe();
+    CHECK(key.s == std::vector<uint8_t>(32));
+    CHECK(copy.s == std::vector<uint8_t>(32, 1));
+    key = copy;
+    SecretKey moved;
+    moved = std::move(key);
+    CHECK(moved.s == copy.s);
+
     Poly p;
     p.fill(42);
     try {

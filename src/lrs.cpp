@@ -582,7 +582,7 @@ PublicParams setup(const Params& prm, const Seed& seed) {
     return pp;
 }
 
-SecretKey::~SecretKey() { detail::wipe(s); }
+void SecretKey::wipe() noexcept { detail::wipe(s); }
 
 // Read every entry. The OR is 1 exactly when the key is binary and nonzero.
 static bool valid_secret_bits(const SecretKey& sk) {

@@ -48,7 +48,8 @@ struct SecretKey {
     SecretKey(SecretKey&&) noexcept = default;
     // The temporary clears the previous contents, including on move assignment.
     SecretKey& operator=(SecretKey other) noexcept { s.swap(other.s); return *this; }
-    ~SecretKey();
+    void wipe() noexcept; // Zero all live bytes in place, preserving the size.
+    ~SecretKey() { wipe(); }
 };
 struct KeyPair { SecretKey sk; std::vector<uint16_t> pk; }; // pk = A s mod p, n*d coefficients
 KeyPair keygen(const PublicParams& pp, const Seed& rnd);

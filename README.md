@@ -145,8 +145,8 @@ to select the signer's position. This adds one sequential pass per fold.
 `PreparedRing::sign` also scans the entire ring to check the key at that position.
 
 Each low-level `SecretKey` clears its live bytes on destruction or assignment.
-It remains copyable. Directly resizing or replacing its public `.s` vector
-bypasses this cleanup. Callers own their seeds and any copies they make.
+It remains copyable. If you need to resize or replace the public `.s` vector
+directly, call `key.wipe()` first. Callers own their seeds and any copies they make.
 
 Scope guards clear the signer's masks, responses and polynomial work buffers
 on return, retry or exception. SHAKE clears its state and permutation scratch.
