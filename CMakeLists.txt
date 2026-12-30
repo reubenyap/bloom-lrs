@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(bloom_lrs LANGUAGES CXX)
+project(bloom_lrs VERSION 0.1.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -25,7 +25,9 @@ if(BLOOM_LRS_BUILD_APP)
   target_sources(bloom_lrs PRIVATE src/application.cpp)
 endif()
 add_library(bloom::lrs ALIAS bloom_lrs)
-set_target_properties(bloom_lrs PROPERTIES EXPORT_NAME lrs)
+# Use the full version for the shared library until the binary ABI is stable.
+set_target_properties(bloom_lrs PROPERTIES EXPORT_NAME lrs
+  VERSION "${PROJECT_VERSION}" SOVERSION "${PROJECT_VERSION}")
 target_compile_features(bloom_lrs PUBLIC cxx_std_20)
 target_include_directories(bloom_lrs PUBLIC
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
@@ -73,6 +75,8 @@ if(BLOOM_LRS_INSTALL)
   configure_package_config_file(cmake/bloom_lrsConfig.cmake.in
     "${CMAKE_CURRENT_BINARY_DIR}/bloom_lrsConfig.cmake"
     INSTALL_DESTINATION "${bloom_package_dir}")
+  write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/bloom_lrsConfigVersion.cmake"
+    COMPATIBILITY ExactVersion)
   install(TARGETS bloom_lrs EXPORT bloom_lrsTargets
     ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
     LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
@@ -84,5 +88,8 @@ if(BLOOM_LRS_INSTALL)
     install(FILES include/bloom/application.h DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/bloom")
   endif()
   install(EXPORT bloom_lrsTargets NAMESPACE bloom:: DESTINATION "${bloom_package_dir}")
-  install(FILES "${CMAKE_CURRENT_BINARY_DIR}/bloom_lrsConfig.cmake" DESTINATION "${bloom_package_dir}")
+  install(FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/bloom_lrsConfig.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/bloom_lrsConfigVersion.cmake"
+    DESTINATION "${bloom_package_dir}")
 endif()

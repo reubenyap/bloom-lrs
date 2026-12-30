@@ -49,6 +49,22 @@ The CMake build requires CMake 3.22+, system threads, and GCC or Clang with C++2
 when `getentropy()` is available. The demos target macOS and Linux.
 The Spark baseline (Grootle and Chaum proofs from a pinned Firo commit) is under `baseline/firo/`.
 
+### Install and link
+
+Install each build variant into a fresh prefix with `cmake --install build --prefix "$PWD/prefix"`.
+Configure the consuming project with `-DCMAKE_PREFIX_PATH="$PWD/prefix"` from the same directory.
+
+```cmake
+find_package(bloom_lrs 0.1.0 EXACT CONFIG REQUIRED COMPONENTS application)
+target_link_libraries(my_app PRIVATE bloom::lrs)
+```
+
+The package version is independent of the v1 wire format. Use `core` for the
+low-level API available in every build. The `application` component requires
+`BLOOM_LRS_BUILD_APP=ON`. Unversioned lookups still work. Versioned lookups
+require the matching three-part version. Shared library names include the
+full version. Rebuild consumers when upgrading.
+
 ### Sanitizer tests
 
 [CI](.github/workflows/tests.yml) runs Clang CTest builds with ASan and UBSan
