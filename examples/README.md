@@ -91,6 +91,11 @@ For the wallet, restore a `SigningKey` and call `ring.sign(index, key, message)`
 that the key matches the requested position. Both generation and signing
 obtain fresh randomness from the OS and propagate errors. The backup contains
 the original key-generation seed. Restoring it uses the same keygen algorithm.
+`SigningKey` clears its seed and expanded key on destruction or replacement.
+The caller owns the bytes returned by `backup()` or supplied to `restore()`.
+Use `clear_secret(bytes)` before resizing or releasing them. The wallet's
+[`Backup` guard](wallet/main.cpp) does this even when file I/O or restore fails.
+This clears the in-memory buffer only. The files remain plaintext.
 
 On the node, decode the local ring once and reuse that immutable object.
 `ring.verify(message, signature)` returns an optional `VerifiedTag`. Its

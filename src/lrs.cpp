@@ -49,14 +49,6 @@ struct Rows {
 
 // ---------- small helpers ----------
 
-// All ones at the selected position, zero elsewhere. Keep the mask opaque
-// to GCC/Clang so the full scans below stay scans.
-uint32_t selection_mask(std::size_t position, std::size_t selected) {
-    uint32_t mask = 0u - uint32_t(position == selected);
-    __asm__ __volatile__("" : "+r"(mask));
-    return mask;
-}
-
 Poly const_poly(uint32_t v) { Poly p{}; p[0] = v; return p; }
 Poly poly_of(const int64_t* v) { Poly p; for (std::size_t i = 0; i < D; i++) p[i] = from_int(v[i]); return p; }
 Poly poly_of(const uint32_t* v) { Poly p; std::memcpy(p.data(), v, sizeof p); return p; }
@@ -79,6 +71,7 @@ PolyVec matvec(const std::vector<NttPoly>& M, std::size_t rows, std::size_t cols
     PolyVec out(rows);
     for (std::size_t r = 0; r < rows; r++) {
         NttPoly acc{};
+        WipeOnExit clear_acc(acc.v);
         for (std::size_t j = 0; j < cols; j++) ntt_mul_acc(acc, M[r * cols + j], xh[j]);
         out[r] = from_ntt(acc);
     }
@@ -139,7 +132,10 @@ void put_polys(std::vector<uint8_t>& out, const PolyVec& v) {
 struct Transcript {
     Seed st{};
     void absorb(uint8_t label, const std::vector<uint8_t>& data) {
-        std::vector<uint8_t> in(st.begin(), st.end());
+        std::vector<uint8_t> in;
+        in.reserve(st.size() + 1 + data.size());
+        WipeOnExit clear_input(in);
+        in.insert(in.end(), st.begin(), st.end());
         in.push_back(label);
         in.insert(in.end(), data.begin(), data.end());
         Shake128(in).squeeze(st);
@@ -425,14 +421,18 @@ struct Ctx {
     void hparts(const PolyVec& x1, const PolyVec& xm, const Poly& c, PolyVec& HQ2, PolyVec& HL1) const {
         const std::size_t k = P.k, m = P.m, m1 = P.m1;
         const Poly& b = xm[rows.sign()];
-        const Poly co = mul_ones(c), bo = mul_ones(b);
-        const Poly half = poly_scale(poly_sub(co, bo), INV2);                    // (c - b) 1 / 2
-        const Poly halfm = poly_scale(poly_sub(Poly{}, poly_add(co, bo)), INV2); // (-c - b) 1 / 2
+        const Poly co = mul_ones(c);
+        Poly bo = mul_ones(b);
+        Poly half = poly_scale(poly_sub(co, bo), INV2);                    // (c - b) 1 / 2
+        Poly halfm = poly_scale(poly_sub(Poly{}, poly_add(co, bo)), INV2); // (-c - b) 1 / 2
+        WipeOnExit clear_bo(bo), clear_half(half), clear_halfm(halfm);
         // Binary: sum_i <x_i, x_i - 1> + ((b0)^2 - 1)/4 with x_i = s'_i + (1 - b) 1 / 2   (homogenised in c)
         NttPoly acc{};
+        WipeOnExit clear_acc(acc.v);
         for (std::size_t i = 0; i < m1; i++)
             ntt_mul_acc(acc, to_ntt(sigma(poly_add(x1[i], half))), to_ntt(poly_add(x1[i], halfm)));
-        const Poly pbin = poly_add(from_ntt(acc), poly_scale(poly_sub(poly_mul(sigma(b), b), poly_mul(c, c)), INV4));
+        Poly pbin = poly_add(from_ntt(acc), poly_scale(poly_sub(poly_mul(sigma(b), b), poly_mul(c, c)), INV4));
+        WipeOnExit clear_pbin(pbin);
         PolyVec psel(k + 1); // sigma(1) u' - b = sigma(1 sigma(u')) - b
         WipeOnExit clear_psel(psel);
         for (std::size_t i = 0; i <= k; i++) psel[i] = poly_sub(sigma(mul_ones(sigma(x1[m + i]))), b);
@@ -440,25 +440,31 @@ struct Ctx {
         WipeOnExit clear_X1(X1);
         auto XM = to_ntt(xm);
         WipeOnExit clear_XM(XM);
-        auto As = to_ntt(matvec(pp.Ah, P.n, m, x1.data()));
+        auto Ax = matvec(pp.Ah, P.n, m, x1.data());
+        WipeOnExit clear_Ax(Ax);
+        auto As = to_ntt(Ax);
         WipeOnExit clear_As(As);
         std::vector<NttPoly> UW(k); // u'_i sigma(w'_i), reduced mod q then transformed again
         WipeOnExit clear_UW(UW);
         for (std::size_t i = 0; i < k; i++) {
             NttPoly t{};
+            WipeOnExit clear_t(t.v);
             ntt_mul_acc(t, X1[m + i], to_ntt(sigma(xm[rows.w(i)])));
             UW[i] = to_ntt(from_ntt(t));
         }
 
         PolyVec G2(LAMBDA), G1(LAMBDA);
+        WipeOnExit clear_G2(G2), clear_G1(G1);
         for (std::size_t r = 0; r < LAMBDA; r++) {
             const Row& R_ = rows_[r];
             NttPoly aq{}, ab{}, al{}, an{}; // quadratic, quadratic-times-b, linear, negated linear
+            WipeOnExit clear_aq(aq.v), clear_ab(ab.v), clear_al(al.v), clear_an(an.v);
             ntt_mul_acc(al, R_.sga, XM[rows.sign()]);
             for (std::size_t i = 0; i < k; i++) ntt_mul_acc(al, R_.sgd[i], X1[m + i]);
             for (std::size_t i = 0; i < m1; i++) ntt_mul_acc(an, R_.srho[i], X1[i]);
             for (std::size_t t = 0; t < NY; t++) ntt_mul_acc(an, R_.sgy[t], XM[rows.y(t)]);
-            Poly q2 = poly_scale(pbin, R_.gb);
+            Poly& q2 = G2[r];
+            q2 = poly_scale(pbin, R_.gb);
             if (k == 0) { // T' v' - A' s'
                 ntt_mul_acc(al, R_.stau, X1[m]);
                 for (std::size_t i = 0; i < P.n; i++) ntt_mul_acc(an, R_.spsi[i], As[i]);
@@ -473,10 +479,9 @@ struct Ctx {
                 ntt_mul_acc(an, R_.sgk, XM[rows.w(k - 1)]);
                 q2 = poly_add(q2, poly_sub(from_ntt(aq), poly_mul(b, from_ntt(ab))));
             }
-            Poly l1 = poly_sub(poly_sub(from_ntt(al), from_ntt(an)), poly_scale(b, R_.rhob));
+            Poly& l1 = G1[r];
+            l1 = poly_sub(poly_sub(from_ntt(al), from_ntt(an)), poly_scale(b, R_.rhob));
             for (std::size_t i = 0; i <= k; i++) add_to(l1, poly_scale(psel[i], R_.gc[i]));
-            G2[r] = q2;
-            G1[r] = l1;
         }
         HQ2.assign(NG, Poly{});
         HL1.assign(NG, Poly{});
@@ -493,10 +498,13 @@ struct Ctx {
     // f = sum_j mu_j (c g_j + H_j - c^2 h_j) + c * tag, homogenised: F(c s + y, c) = c^2 f(s) + c g1 + g0.
     Poly F(const PolyVec& x1, const PolyVec& xm, const Poly& c) const {
         PolyVec HQ2, HL1;
+        WipeOnExit clear_HQ2(HQ2), clear_HL1(HL1);
         hparts(x1, xm, c, HQ2, HL1);
         const Poly& b = xm[rows.sign()];
-        const PolyVec Bs = matvec(pp.Bh, P.nB, P.m, x1.data());
+        PolyVec Bs = matvec(pp.Bh, P.nB, P.m, x1.data());
+        WipeOnExit clear_Bs(Bs);
         NttPoly fq{}, fl{}, fk{};
+        WipeOnExit clear_fq(fq.v), clear_fl(fl.v), clear_fk(fk.v);
         for (std::size_t r = 0; r < P.nB; r++) // tag (S4) as a Type-1 relation: q2 (B s' - u b) = 0 over R_q
             ntt_mul_acc(fl, mu[r], to_ntt(poly_scale(poly_sub(Bs[r], poly_mul(uq[r], b)), Q2)));
         for (std::size_t j = 0; j < NG; j++) {
@@ -574,6 +582,8 @@ PublicParams setup(const Params& prm, const Seed& seed) {
     return pp;
 }
 
+void SecretKey::wipe() noexcept { detail::wipe(s); }
+
 // Read every entry. The OR is 1 exactly when the key is binary and nonzero.
 static bool valid_secret_bits(const SecretKey& sk) {
     uint8_t bits = 0;
@@ -587,8 +597,10 @@ static PolyVec secret_polys(const SecretKey& sk) {
     return s;
 }
 
-static std::vector<uint16_t> mod_p(const PolyVec& v) { // exact: inputs are integers of magnitude < q/2
+static std::vector<uint16_t> mod_p(PolyVec v) { // exact: inputs are integers of magnitude < q/2
+    WipeOnExit clear(v);
     std::vector<uint16_t> out;
+    out.reserve(v.size() * D);
     for (auto& p : v) for (auto c : p) { int64_t x = centered(c) % P; out.push_back(uint16_t(x < 0 ? x + P : x)); }
     return out;
 }
@@ -597,7 +609,6 @@ KeyPair keygen(const PublicParams& pp, const Seed& rnd) {
     Shake128 x = xof(rnd, "keygen");
     SecretKey sk;
     sk.s.resize(pp.prm.m * D);
-    WipeOnExit clear_key(sk.s);
     do {
         for (auto& b : sk.s) b = uint8_t(x.uniform_mod(2));
     } while (!valid_secret_bits(sk));
@@ -680,15 +691,19 @@ Signature detail::sign_with_prefix(const PublicParams& pp, const Ring& ring, con
         auto s2 = polys_of(s2v);
         WipeOnExit clear_s2(s2);
         PolyVec tA = matvec(pp.A1h, P.ncm, m1, x1.data());
-        const PolyVec A2s2 = matvec(pp.A2h, P.ncm, m2, s2.data());
+        WipeOnExit clear_tA(tA);
+        PolyVec A2s2 = matvec(pp.A2h, P.ncm, m2, s2.data());
+        WipeOnExit clear_A2s2(A2s2);
         for (std::size_t i = 0; i < P.ncm; i++) add_to(tA[i], A2s2[i]);
-        const PolyVec Bs2 = matvec(pp.Bmh, rw.total(), m2, s2.data());
+        PolyVec Bs2 = matvec(pp.Bmh, rw.total(), m2, s2.data());
+        WipeOnExit clear_Bs2(Bs2);
 
         // Range proof mask and commitment.
-        std::vector<int64_t> y3(RP);
-        WipeOnExit clear_y3(y3);
-        uint64_t full = gaussian::sample(rng, width3, y3);
-        for (std::size_t t = 0; t < NY; t++) xm[rw.y(t)] = poly_of(&y3[t * D]);
+        // Reuse each mask buffer for the corresponding response.
+        std::vector<int64_t> z3(RP);
+        WipeOnExit clear_z3(z3);
+        uint64_t full = gaussian::sample(rng, width3, z3);
+        for (std::size_t t = 0; t < NY; t++) xm[rw.y(t)] = poly_of(&z3[t * D]);
         PolyVec tb_ty = {poly_add(Bs2[rw.sign()], xm[rw.sign()])};
         for (std::size_t t = 0; t < NY; t++) tb_ty.push_back(poly_add(Bs2[rw.y(t)], xm[rw.y(t)]));
         tr.absorb(10, tA);
@@ -697,18 +712,21 @@ Signature detail::sign_with_prefix(const PublicParams& pp, const Ring& ring, con
         std::vector<int64_t> e = centered_vec(x1);
         WipeOnExit clear_e(e);
         e.push_back(neg ? -1 : 1);
-        std::vector<int64_t> vrp(RP, 0), z3(RP);
-        WipeOnExit clear_vrp(vrp), clear_z3(z3);
+        std::vector<int64_t> vrp(RP);
+        WipeOnExit clear_vrp(vrp);
         for (std::size_t j = 0; j < RP; j++) {
             const int8_t* row = &C.R[j * C.rcols];
             int64_t acc = 0;
             for (std::size_t c = 0; c < C.rcols; c++) acc += row[c] * e[c];
             vrp[j] = acc;
-            z3[j] = y3[j] + acc;
+            z3[j] += acc;
         }
         // z3 shares the sign b with z1, so its rejection test is the joint one after c (below).
         {
             BitWriter bw;
+            // Keep the trial response in one allocation until it has been absorbed.
+            bw.out.reserve(RP * sizeof(int64_t));
+            WipeOnExit clear_encoding(bw.out);
             bw.rice_vec(z3, rice_k(P.s3sq));
             tr.absorb(12, bw.out);
         }
@@ -742,16 +760,16 @@ Signature detail::sign_with_prefix(const PublicParams& pp, const Ring& ring, con
         // Garbage for the Type-2 batch, then the batching challenges.
         PolyVec tg;
         for (std::size_t j = 0; j < NG; j++) {
-            Poly g;
+            Poly& g = xm[rw.g(j)];
             for (auto& c : g) c = rng.uniform_mod(Q);
             g[0] = g[D / 2] = 0;
-            xm[rw.g(j)] = g;
             tg.push_back(poly_add(Bs2[rw.g(j)], g));
         }
         tr.absorb(13, tg);
         C.draw_gamma(tr, ring, z3);
         {
             PolyVec HQ2, HL1;
+            WipeOnExit clear_HQ2(HQ2), clear_HL1(HL1);
             C.hparts(x1, xm, one, HQ2, HL1);
             C.h.assign(NG, Poly{});
             for (std::size_t j = 0; j < NG; j++)
@@ -761,24 +779,29 @@ Signature detail::sign_with_prefix(const PublicParams& pp, const Ring& ring, con
         C.draw_mu(tr);
 
         // Quadratic proof (LNP22 Fig. 6 with BLOOM's bimodal rejection on both z1 and z2).
-        std::vector<int64_t> y1v(m1 * D), y2v(m2 * D);
-        WipeOnExit clear_y1v(y1v), clear_y2v(y2v);
-        full &= gaussian::sample(rng, width1, y1v, threads);
-        full &= gaussian::sample(rng, width2, y2v, threads);
-        auto y1 = polys_of(y1v);
+        std::vector<int64_t> z1(m1 * D), z2(m2 * D);
+        WipeOnExit clear_z1(z1), clear_z2(z2);
+        full &= gaussian::sample(rng, width1, z1, threads);
+        full &= gaussian::sample(rng, width2, z2, threads);
+        auto y1 = polys_of(z1);
         WipeOnExit clear_y1(y1);
-        auto y2 = polys_of(y2v);
+        auto y2 = polys_of(z2);
         WipeOnExit clear_y2(y2);
         PolyVec w = matvec(pp.A1h, P.ncm, m1, y1.data());
-        const PolyVec A2y2 = matvec(pp.A2h, P.ncm, m2, y2.data());
+        WipeOnExit clear_w(w);
+        PolyVec A2y2 = matvec(pp.A2h, P.ncm, m2, y2.data());
+        WipeOnExit clear_A2y2(A2y2);
         for (std::size_t i = 0; i < P.ncm; i++) add_to(w[i], A2y2[i]);
-        const PolyVec By2 = matvec(pp.Bmh, rw.total(), m2, y2.data());
+        PolyVec By2 = matvec(pp.Bmh, rw.total(), m2, y2.data());
+        WipeOnExit clear_By2(By2);
         PolyVec ym(rw.msg()), sy1(m1), sym(rw.msg());
         WipeOnExit clear_ym(ym), clear_sy1(sy1), clear_sym(sym);
         for (std::size_t i = 0; i < rw.msg(); i++) { ym[i] = poly_sub(Poly{}, By2[i]); sym[i] = poly_add(xm[i], ym[i]); }
         for (std::size_t i = 0; i < m1; i++) sy1[i] = poly_add(x1[i], y1[i]);
-        const Poly g0 = C.F(y1, ym, Poly{});
-        const Poly g1 = poly_sub(poly_sub(C.F(sy1, sym, one), g0), C.F(x1, xm, one)); // last term is 0 when honest
+        Poly g0 = C.F(y1, ym, Poly{});
+        WipeOnExit clear_g0(g0);
+        Poly g1 = poly_sub(poly_sub(C.F(sy1, sym, one), g0), C.F(x1, xm, one)); // last term is 0 when honest
+        WipeOnExit clear_g1(g1);
         const PolyVec tv = {poly_add(Bs2[rw.t()], g1), poly_add(g0, By2[rw.t()])};
         tr.absorb(15, w);
         tr.absorb(16, tv);
@@ -786,18 +809,16 @@ Signature detail::sign_with_prefix(const PublicParams& pp, const Ring& ring, con
         tr.challenge(5).squeeze(cseed);
         const Poly c = sample_challenge(cseed);
 
-        auto z1 = y1v;
-        WipeOnExit clear_z1(z1);
-        auto z2 = y2v;
-        WipeOnExit clear_z2(z2);
         std::vector<int64_t> cs1(m1 * D), cs2(m2 * D);
         WipeOnExit clear_cs1(cs1), clear_cs2(cs2);
         for (std::size_t i = 0; i < m1; i++) {
-            const Poly p = poly_mul(c, x1[i]);
+            Poly p = poly_mul(c, x1[i]);
+            WipeOnExit clear_p(p);
             for (std::size_t t = 0; t < D; t++) { cs1[i * D + t] = centered(p[t]); z1[i * D + t] += cs1[i * D + t]; }
         }
         for (std::size_t i = 0; i < m2; i++) {
-            const Poly p = poly_mul(c, s2[i]);
+            Poly p = poly_mul(c, s2[i]);
+            WipeOnExit clear_p(p);
             for (std::size_t t = 0; t < D; t++) { cs2[i * D + t] = centered(p[t]); z2[i * D + t] += cs2[i * D + t]; }
         }
         // z1 and z3 share a sign. Evaluate both trials before making one retry decision.

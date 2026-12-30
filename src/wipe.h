@@ -9,9 +9,10 @@ namespace bloom::detail {
 
 template<class Buffer>
 void wipe(Buffer& buffer) noexcept {
-    static_assert(std::is_trivially_copyable_v<typename Buffer::value_type>);
-    if (buffer.empty()) return;
-    auto bytes = std::as_writable_bytes(std::span(buffer));
+    auto values = std::span(buffer);
+    static_assert(std::is_trivially_copyable_v<typename decltype(values)::value_type>);
+    if (values.empty()) return;
+    auto bytes = std::as_writable_bytes(values);
     std::memset(bytes.data(), 0, bytes.size());
     // GCC/Clang compiler barrier. Keep the stores even just before deallocation.
     __asm__ __volatile__("" : : "r"(bytes.data()) : "memory");

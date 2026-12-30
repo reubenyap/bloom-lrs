@@ -44,6 +44,9 @@ constexpr std::size_t encoded_ring_size(Profile profile) {
 inline constexpr std::size_t ring_size = key_count(Profile::ring_512);
 inline constexpr std::size_t ring_bytes = encoded_ring_size(Profile::ring_512);
 
+// Overwrite the supplied bytes in place. Clear backup copies before releasing them.
+void clear_secret(std::span<std::uint8_t> bytes) noexcept;
+
 // Move-only. Do not move or destroy a key while an operation is using it.
 class SigningKey {
 public:

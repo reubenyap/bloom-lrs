@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "bloom/arith.h"
@@ -38,7 +39,18 @@ struct PublicParams {
 };
 PublicParams setup(const Params& prm, const Seed& seed);
 
-struct SecretKey { std::vector<uint8_t> s; }; // m*d bits
+struct SecretKey {
+    std::vector<uint8_t> s; // m*d bits. Avoid resizing or replacing this buffer directly.
+
+    SecretKey() = default;
+    explicit SecretKey(std::vector<uint8_t> bits) noexcept : s(std::move(bits)) {}
+    SecretKey(const SecretKey&) = default;
+    SecretKey(SecretKey&&) noexcept = default;
+    // The temporary clears the previous contents, including on move assignment.
+    SecretKey& operator=(SecretKey other) noexcept { s.swap(other.s); return *this; }
+    void wipe() noexcept; // Zero all live bytes in place, preserving the size.
+    ~SecretKey() { wipe(); }
+};
 struct KeyPair { SecretKey sk; std::vector<uint16_t> pk; }; // pk = A s mod p, n*d coefficients
 KeyPair keygen(const PublicParams& pp, const Seed& rnd);
 
