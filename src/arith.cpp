@@ -1,4 +1,5 @@
 #include "bloom/arith.h"
+#include "wipe.h"
 
 #include <algorithm>
 #include <atomic>
@@ -43,6 +44,7 @@ Poly mul_xk(const Poly& a, std::size_t k) {
 Poly poly_mul(const Poly& a, const Poly& b) {
     // pos/neg: sums of a_i*b_j landing on X^k with sign +1 / -1 (X^64 = -1). Each < 64 * 2^64.
     unsigned __int128 pos[D] = {}, neg[D] = {};
+    detail::WipeOnExit clear_pos(pos), clear_neg(neg);
     for (std::size_t i = 0; i < D; i++)
         for (std::size_t j = 0; j < D; j++) {
             uint64_t t = uint64_t(a[i]) * b[j];
@@ -172,6 +174,7 @@ void ntt_mul_acc(NttPoly& acc, const NttPoly& a, const NttPoly& b) {
 
 Poly from_ntt(const NttPoly& in) {
     NttPoly a = in;
+    detail::WipeOnExit clear_a(a.v);
     ntt_inv<0>(a.v[0].data());
     ntt_inv<1>(a.v[1].data());
     ntt_inv<2>(a.v[2].data());

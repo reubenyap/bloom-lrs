@@ -16,8 +16,10 @@ constexpr uint64_t RC[24] = {
 constexpr int ROT[25] = {0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56, 14};
 
 void keccak_f(std::array<uint64_t, 25>& a) {
+    uint64_t c[5], b[25];
+    detail::WipeOnExit clear_c(c);
+    detail::WipeOnExit clear_b(b);
     for (uint64_t rc : RC) {
-        uint64_t c[5], b[25];
         for (int x = 0; x < 5; x++) c[x] = a[x] ^ a[x + 5] ^ a[x + 10] ^ a[x + 15] ^ a[x + 20];
         for (int x = 0; x < 5; x++) {
             uint64_t d = c[(x + 4) % 5] ^ std::rotl(c[(x + 1) % 5], 1);
@@ -56,11 +58,13 @@ Shake128::Shake128(std::span<const uint8_t> prefix, std::span<const uint16_t> wo
 
 Shake128::~Shake128() { detail::wipe(s); }
 
+uint8_t Shake128::next_byte() {
+    if (pos == RATE) { keccak_f(s); pos = 0; }
+    return get_byte(s, pos++);
+}
+
 void Shake128::squeeze(std::span<uint8_t> out) {
-    for (uint8_t& o : out) {
-        if (pos == RATE) { keccak_f(s); pos = 0; }
-        o = get_byte(s, pos++);
-    }
+    for (uint8_t& o : out) o = next_byte();
 }
 
 uint32_t Shake128::uniform_mod(uint32_t m) {
@@ -68,10 +72,8 @@ uint32_t Shake128::uniform_mod(uint32_t m) {
     const uint64_t range = uint64_t(1) << (8 * bytes);
     const uint64_t limit = range - range % m; // accept below a multiple of m: unbiased
     for (;;) {
-        uint8_t b[4];
-        squeeze({b, std::size_t(bytes)});
         uint64_t v = 0;
-        for (int i = 0; i < bytes; i++) v |= uint64_t(b[i]) << (8 * i);
+        for (int i = 0; i < bytes; i++) v |= uint64_t(next_byte()) << (8 * i);
         if (v < limit) return uint32_t(v % m);
     }
 }

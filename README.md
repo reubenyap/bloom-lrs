@@ -142,11 +142,16 @@ Workers process disjoint blocks. Their input buffer is wiped after they finish.
 The low-level `sign` call requires a nonzero binary key of the expected length.
 It writes each selector slot and reads each folded column in order, using masks
 to select the signer's position. This adds one sequential pass per fold.
+`PreparedRing::sign` also scans the entire ring to check the key at that position.
 
-Scope guards clear seed inputs, expanded keys and the main signing masks on return,
-retry or exception. SHAKE clears its state on destruction. The mask and wipe helpers
-use GCC/Clang compiler barriers. Callers still own the seeds and secret keys they
-pass in or receive. Cleanup does not cover every intermediate, register or stack copy.
+Each low-level `SecretKey` clears its live bytes on destruction or assignment.
+It remains copyable. Directly resizing or replacing its public `.s` vector
+bypasses this cleanup. Callers own their seeds and any copies they make.
+
+Scope guards clear the signer's masks, responses and polynomial work buffers
+on return, retry or exception. SHAKE clears its state and permutation scratch.
+The mask and wipe helpers use GCC/Clang compiler barriers. Cleanup cannot
+guarantee erasure of every temporary, register, stack copy or OS-managed copy.
 
 ### Gaussian masks and bimodal rejection
 

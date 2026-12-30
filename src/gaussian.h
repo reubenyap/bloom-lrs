@@ -98,10 +98,10 @@ inline Fx recip(const Fx& d) {
 // A uniform fraction in [0,1), in little-endian byte order on every platform.
 inline Fx uniform(auto& rng) {
     std::array<uint8_t, 24> b;
+    detail::WipeOnExit clear(b);
     rng.squeeze(b);
     Fx u{};
     for (std::size_t i = 0; i < b.size(); ++i) u.l[i / 8] |= uint64_t(b[i]) << (8 * (i % 8));
-    detail::wipe(b);
     return u;
 }
 
@@ -135,10 +135,10 @@ inline constexpr std::size_t block_size = 64, proposals = 128;
             // One sign bit and a 31-bit uniform word. Reject the low-product
             // remainder to obtain an unbiased offset in [0,k) without a retry loop.
             std::array<uint8_t, 4> b;
+            detail::WipeOnExit clear(b);
             rng.squeeze(b);
             uint64_t word = 0;
             for (int j = 0; j < 4; ++j) word |= uint64_t(b[j]) << (8 * j);
-            detail::wipe(b);
             const uint64_t sign = word & 1, product = (word >> 1) * p.k;
             const uint64_t x = p.k * y + (product >> 31);
             const uint64_t valid = uint64_t((product & 0x7fffffff) >= p.threshold)

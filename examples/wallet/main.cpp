@@ -16,10 +16,26 @@
 using namespace bloom::app;
 namespace fs = std::filesystem;
 
+struct Backup {
+    Bytes bytes;
+    ~Backup() { clear_secret(bytes); }
+};
+
+static SigningKey read_key(const char* path) {
+    auto file = demo::open_input(path);
+    std::setbuf(file.get(), nullptr);
+    Backup backup{Bytes(wallet_size + 1)}; // Detect trailing data, even on a stream.
+    auto& bytes = backup.bytes;
+    const auto count = std::fread(bytes.data(), 1, bytes.size(), file.get());
+    if (std::ferror(file.get())) throw std::runtime_error("Cannot read wallet backup");
+    return SigningKey::restore(std::span(bytes).first(count));
+}
+
 static void write_new(const fs::path& path, const Bytes& bytes) {
     // Exclusive creation, even if a previous demo already wrote this path.
     auto* file = std::fopen(path.c_str(), "wbx");
     if (!file) throw std::runtime_error("Cannot create new file " + path.string());
+    std::setbuf(file, nullptr);
     const auto written = std::fwrite(bytes.data(), 1, bytes.size(), file);
     if (std::fclose(file) != 0 || written != bytes.size()) {
         std::remove(path.c_str());
@@ -36,8 +52,10 @@ static void init(const fs::path& directory) {
     for (std::size_t i = 0; i < ring_size; ++i) {
         const auto key = SigningKey::generate();
         keys.push_back(key.public_key());
-        if (i == 0) write_new(directory / "alice.key", key.backup());
-        if (i == 1) write_new(directory / "bob.key", key.backup());
+        if (i < 2) {
+            Backup backup{key.backup()};
+            write_new(directory / (i == 0 ? "alice.key" : "bob.key"), backup.bytes);
+        }
     }
     write_new(directory / "ring.bin", PreparedRing::from_keys(keys).encode());
 }
@@ -57,7 +75,7 @@ int main(int argc, char** argv) try {
         init(argv[2]);
     } else if (argc == 7 && std::string_view(argv[1]) == "sign") {
         const auto index = parse_index(argv[4]);
-        const auto key = SigningKey::restore(demo::read_file(argv[2], wallet_size));
+        const auto key = read_key(argv[2]);
         const auto ring = demo::read_ring(argv[3]);
         const auto message = demo::read_file(argv[5], demo::max_message_bytes);
         write_new(argv[6], ring.sign(index, key, message));

@@ -17,6 +17,7 @@ public:
     ~Shake128();
 
 private:
+    uint8_t next_byte();
     static constexpr std::size_t RATE = 168;
     std::array<uint64_t, 25> s{};
     std::size_t pos = RATE; // bytes of the current block already squeezed

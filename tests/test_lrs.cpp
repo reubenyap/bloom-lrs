@@ -78,6 +78,15 @@ static void check_cleanup() {
         throw std::runtime_error("test");
     } catch (const std::runtime_error&) {}
     CHECK(p == Poly{});
+
+    uint64_t scratch[2] = {};
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        detail::WipeOnExit clear(scratch);
+        CHECK(scratch[0] == 0 && scratch[1] == 0);
+        scratch[0] = scratch[1] = 42;
+        if (attempt == 0) continue;
+    }
+    CHECK(scratch[0] == 0 && scratch[1] == 0);
 }
 
 // Ring of N keys: real key pairs at `real` positions, uniform pseudo-random public keys elsewhere

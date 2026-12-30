@@ -33,6 +33,16 @@ node="$work/node/bloom-node"
     "$wallet" sign alice.key ring.bin 0 second again.sig
     "$wallet" sign bob.key ring.bin 1 first bob.sig
 
+    dd if=alice.key of=short.key bs=1 count=39 2>/dev/null
+    cp alice.key long.key
+    printf x >> long.key
+    for key in short.key long.key .; do
+        status=0
+        "$wallet" sign "$key" ring.bin 0 first bad.sig 2>error || status=$?
+        [ "$status" -eq 2 ] && [ ! -e bad.sig ] || fail "Invalid backup accepted"
+    done
+    rm short.key long.key
+
     # Both ends of the allowed message size range are valid.
     : > empty
     "$wallet" sign alice.key ring.bin 0 empty empty.sig

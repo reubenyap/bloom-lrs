@@ -1,5 +1,6 @@
 // Isolated Linux static-link test. No failure switches in the library.
 #include <bloom/application.h>
+#include <bloom/lrs.h>
 
 #include <cerrno>
 #include <cstdlib>
@@ -16,6 +17,7 @@ extern "C" int __wrap_getentropy(void*, std::size_t) {
 }
 
 static thread_local bool fail_next_allocation = false;
+static thread_local std::span<const unsigned char> watched;
 
 void* operator new(std::size_t size) {
     if (std::exchange(fail_next_allocation, false)) throw std::bad_alloc();
@@ -23,8 +25,26 @@ void* operator new(std::size_t size) {
     throw std::bad_alloc();
 }
 
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete(void* p) noexcept {
+    // Inspect only the synthetic key's allocation, immediately before free.
+    if (p && p == watched.data()) {
+        for (auto byte : watched) if (byte != 0) std::abort();
+        watched = {};
+    }
+    std::free(p);
+}
+void operator delete(void* p, std::size_t) noexcept { ::operator delete(p); }
+
+static void check_key_cleanup() {
+    {
+        bloom::SecretKey key{Bytes(32, 0xaa)};
+        watched = key.s;
+        key = bloom::SecretKey{Bytes(32, 0xbb)};
+        if (!watched.empty()) throw std::runtime_error("Old key was not released");
+        watched = key.s;
+    }
+    if (!watched.empty()) throw std::runtime_error("Key was not released");
+}
 
 static void expect_entropy_error(auto operation) {
     try { operation(); }
@@ -36,6 +56,7 @@ static void expect_entropy_error(auto operation) {
 }
 
 int main() {
+    check_key_cleanup();
     expect_entropy_error([] { SigningKey::generate(); });
 
     Bytes backup{'B', 'L', 'R', 'S', 1, 1, 1, 0};

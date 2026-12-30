@@ -102,6 +102,10 @@ int main() try {
     CHECK(signer.backup() == fixture(1));
     CHECK(shake_hex(signer.public_key()) == "2c7c0a5e328273014102d5a4f732720959012a561defb4cec34dee281d692b1d");
     auto backup = signer.backup();
+    clear_secret(backup);
+    CHECK(backup == Bytes(wallet_size));
+    CHECK(signer.backup() == fixture(1));
+    backup = signer.backup();
     backup[4] = 2; // unsupported version
     CHECK(invalid([&] { (void)SigningKey::restore(backup); }));
     backup = signer.backup();

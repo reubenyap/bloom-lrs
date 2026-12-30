@@ -78,13 +78,12 @@ bool unpack(View bytes, std::span<std::uint16_t> coefficients) {
 
 } // namespace
 
+void clear_secret(std::span<std::uint8_t> bytes) noexcept { detail::wipe(bytes); }
+
 struct SigningKey::Material {
     Seed seed{};
     KeyPair pair;
-    ~Material() {
-        detail::wipe(seed);
-        detail::wipe(pair.sk.s);
-    }
+    ~Material() { detail::wipe(seed); }
 };
 
 SigningKey::SigningKey(std::unique_ptr<Material> key) : key_(std::move(key)) {
@@ -203,7 +202,14 @@ Bytes PreparedRing::encode() const {
 Bytes PreparedRing::sign(std::size_t index, const SigningKey& key, const Bytes& message) const {
     const auto& pair = key.material().pair;
     const auto& ring = state_->ring;
-    if (index >= ring.size() || !std::equal(pair.pk.begin(), pair.pk.end(), ring.coeffs.begin() + index * width))
+    // Check membership without using the signer index as a memory offset.
+    std::uint32_t mismatch = 0;
+    for (std::size_t i = 0; i < ring.size(); ++i) {
+        const auto mask = detail::selection_mask(i, index);
+        for (std::size_t j = 0; j < width; ++j)
+            mismatch |= mask & (pair.pk[j] ^ ring.coeffs[i * width + j]);
+    }
+    if (index >= ring.size() || mismatch)
         throw std::invalid_argument("Signing key does not match ring position");
 
     Seed rnd{};
