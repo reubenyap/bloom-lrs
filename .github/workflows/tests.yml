@@ -40,6 +40,29 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  sanitize:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {sanitizer: "address,undefined", shared: "OFF", app: "ON"}
+          - {sanitizer: thread, shared: "ON", app: "ON"}
+          - {sanitizer: undefined, shared: "OFF", app: "OFF"}
+    env:
+      CXX: clang++
+      CXXFLAGS: -fsanitize=${{ matrix.sanitizer }} -fno-sanitize-recover=all -fno-omit-frame-pointer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: >-
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DBUILD_SHARED_LIBS=${{ matrix.shared }} -DBLOOM_LRS_BUILD_APP=${{ matrix.app }}
+      - run: cmake --build build --parallel 2
+      - run: ctest --test-dir build --output-on-failure --no-tests=error
+
   interop:
     needs: test
     strategy: *platforms

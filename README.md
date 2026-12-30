@@ -46,6 +46,23 @@ The CMake build requires CMake 3.22+, system threads, and GCC or Clang with C++2
 when `getentropy()` is available. The demos target macOS and Linux.
 The Spark baseline (Grootle and Chaum proofs from a pinned Firo commit) is under `baseline/firo/`.
 
+### Sanitizer tests
+
+[CI](.github/workflows/tests.yml) runs Clang CTest builds with ASan and UBSan
+on the static library, TSan on the shared library, and UBSan on the core alone.
+Use a fresh build directory for each configuration. For example, run
+
+```sh
+CXX=clang++ CXXFLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer" \
+  cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBLOOM_LRS_BUILD_APP=ON
+cmake --build build-asan --parallel 2
+ctest --test-dir build-asan --output-on-failure --no-tests=error
+```
+
+On Linux, static application builds also run an isolated CTest executable
+that simulates entropy and allocation failures. Only that executable replaces
+the allocation functions and wraps `getentropy`.
+
 ## Low-level research API
 
 Rebuild low-level consumers when upgrading from the benchmark version. Storing

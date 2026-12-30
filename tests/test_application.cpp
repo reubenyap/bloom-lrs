@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <set>
 #include <sstream>
@@ -43,6 +44,19 @@ static PreparedRing read_ring(const Bytes& bytes, Profile profile = Profile::rin
     return PreparedRing::read(input, profile);
 }
 
+// Deliver the supplied bytes, then report a device error instead of EOF.
+static void check_read_failure(const Bytes& bytes) {
+    struct FailingBuffer : std::stringbuf {
+        using std::stringbuf::stringbuf;
+        int_type underflow() override { throw std::ios_base::failure("read failed"); }
+    };
+    FailingBuffer buffer(std::string(bytes.begin(), bytes.end()), std::ios::in);
+    std::istream input(&buffer);
+    try { PreparedRing::read(input); }
+    catch (const std::ios_base::failure&) { return; }
+    throw std::runtime_error("Expected a ring read error");
+}
+
 static void check_profiles(const PreparedRing& small, std::vector<PublicKey> keys) {
     constexpr auto large = Profile::ring_4096;
     static_assert(format_version == 1 && key_count(large) == 4096 && encoded_ring_size(large) == 1048584);
@@ -66,8 +80,11 @@ static void check_profiles(const PreparedRing& small, std::vector<PublicKey> key
     const Bytes msg{'B', 'L', 0, 'O', 'M'};
     const auto first = signature_file("tests/vectors/set1-k1.sig");
     const auto second = signature_file("tests/vectors/set1-k2.sig");
+    // Both readers share the same immutable snapshot.
+    auto reader = std::async(std::launch::async, [small, &msg, &first] { return small.verify(msg, first); });
     const auto tag = small.verify(msg, first);
-    CHECK(tag && ring.verify(msg, second) == tag);
+    CHECK(tag && reader.get() == tag);
+    CHECK(ring.verify(msg, second) == tag);
     CHECK(!small.verify(msg, second) && !ring.verify(msg, first));
     const auto last = SigningKey::restore(fixture(keys.size()));
     auto sig = ring.sign(keys.size() - 1, last, msg);
@@ -112,6 +129,8 @@ int main() try {
     auto short_ring = encoded;
     short_ring.pop_back();
     CHECK(invalid([&] { read_ring(short_ring); }));
+    check_read_failure(short_ring); // reading the last key
+    check_read_failure(encoded);    // checking for EOF after the last key
     CHECK(invalid([&] { read_ring({'B', 'L'}); }));
     auto bad_header = encoded;
     bad_header[0] = 0;
@@ -159,9 +178,10 @@ int main() try {
         changed[offset] ^= 1;
         CHECK(!decoded.verify(msg, changed));
     }
-    auto truncated = sig;
-    truncated.pop_back();
-    CHECK(!decoded.verify(msg, truncated));
+    for (auto size : {header_size - 1, header_size, header_size + tag_size,
+                      signature_prefix_size, sig.size() - 1})
+        CHECK(!decoded.verify(msg, std::span(sig).first(size)));
+    CHECK(!decoded.verify(msg, Bytes(max_signature_bytes + 1)));
     auto trailing = sig;
     trailing.push_back(0);
     CHECK(!decoded.verify(msg, trailing));
