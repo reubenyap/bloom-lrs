@@ -2,4 +2,5 @@
 include(CMakeFindDependencyMacro)
 find_dependency(Threads)
 include("${CMAKE_CURRENT_LIST_DIR}/bloom_lrsTargets.cmake")
+set(bloom_lrs_application_FOUND @BLOOM_LRS_BUILD_APP@)
 check_required_components(bloom_lrs)

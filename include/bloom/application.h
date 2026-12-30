@@ -1,4 +1,4 @@
-// Experimental wallet/node interface for the single demo profile in examples/README.md.
+// Stable v1 application interface. See examples/README.md for the wire contract.
 // Research code only. Backups contain unencrypted secret material.
 #pragma once
 
@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 namespace bloom::app {
@@ -17,14 +18,31 @@ namespace bloom::app {
 using Bytes = std::vector<std::uint8_t>;
 using PublicKey = std::array<std::uint8_t, 256>;
 
-// Profile 1 uses the same encoded width for a tag and a public key.
-inline constexpr std::size_t ring_size = 512;
+// Select the expected profile locally. Its value is the ring/signature wire ID.
+enum class Profile : std::uint8_t { ring_512 = 1, ring_4096 = 2 };
+inline constexpr std::uint8_t format_version = 1;
+
+constexpr std::size_t key_count(Profile profile) {
+    switch (profile) {
+    case Profile::ring_512: return 512;
+    case Profile::ring_4096: return 4096;
+    }
+    throw std::invalid_argument("Unknown ring profile");
+}
+
 inline constexpr std::size_t tag_size = PublicKey{}.size();
 inline constexpr std::size_t header_size = 8;
 inline constexpr std::size_t wallet_size = header_size + 32;
-inline constexpr std::size_t ring_bytes = header_size + ring_size * PublicKey{}.size();
 inline constexpr std::size_t signature_prefix_size = header_size + tag_size + sizeof(std::uint32_t);
 inline constexpr std::size_t max_signature_bytes = signature_prefix_size + 65536;
+
+constexpr std::size_t encoded_ring_size(Profile profile) {
+    return header_size + key_count(profile) * PublicKey{}.size();
+}
+
+// Original constants describe the default profile.
+inline constexpr std::size_t ring_size = key_count(Profile::ring_512);
+inline constexpr std::size_t ring_bytes = encoded_ring_size(Profile::ring_512);
 
 // Move-only. Do not move or destroy a key while an operation is using it.
 class SigningKey {
@@ -49,7 +67,7 @@ private:
     std::unique_ptr<Material> key_;
 };
 
-// Tags compare across ordered snapshots of this profile. The node owns spent state.
+// Tags compare across ordered snapshots and both profiles. The node owns spent state.
 class VerifiedTag {
 public:
     // The view borrows this tag. Keep it alive while reading the bytes.
@@ -73,11 +91,12 @@ public:
 
     // All factories own the keys in order. Wrong size, malformed
     // encodings, zero keys and duplicates throw std::invalid_argument.
-    static PreparedRing from_keys(std::span<const PublicKey> keys);
-    static PreparedRing decode(std::span<const std::uint8_t> encoded);
+    static PreparedRing from_keys(std::span<const PublicKey> keys, Profile profile = Profile::ring_512);
+    static PreparedRing decode(std::span<const std::uint8_t> encoded, Profile profile = Profile::ring_512);
     // Read one binary ring with the default stream exception mask. Requires EOF, never seeks.
     // Device errors throw std::ios_base::failure.
-    static PreparedRing read(std::istream& input);
+    static PreparedRing read(std::istream& input, Profile profile = Profile::ring_512);
+    [[nodiscard]] Profile profile() const noexcept;
     [[nodiscard]] Bytes encode() const;
 
     // Returns the complete encoded signature. A mismatched key or index throws std::invalid_argument.
@@ -89,7 +108,7 @@ public:
                                                    std::span<const std::uint8_t> signature) const;
 
 private:
-    static PreparedRing prepare(auto key_at);
+    static PreparedRing prepare(Profile profile, auto key_at);
     struct State;
     explicit PreparedRing(std::shared_ptr<const State> state);
     std::shared_ptr<const State> state_;
