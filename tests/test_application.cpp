@@ -157,11 +157,18 @@ int main() try {
     CHECK(tag && tag->bytes().size() == 256);
     CHECK(shake_hex(tag->bytes()) == "34b7b2023a6f3513c7476e3e3b4bfff04210bc7761470a7e25769f7739d4a5f2");
     CHECK(streamed.verify(msg, sig) == tag);
-    // The proof reader must respect the bounds of a signature embedded in a larger message.
+    // Borrow both fields from one packet, excluding the framing bytes.
     Bytes packet{0xff};
+    packet.insert(packet.end(), msg.begin(), msg.end());
     packet.insert(packet.end(), sig.begin(), sig.end());
     packet.push_back(0xff);
-    CHECK(decoded.verify(msg, std::span(packet).subspan(1, sig.size())) == tag);
+    const auto message = std::span(packet).subspan(1, msg.size());
+    const auto signature = std::span(packet).subspan(1 + msg.size(), sig.size());
+    CHECK(decoded.verify(msg, signature) == tag);
+    CHECK(decoded.verify_view(message, signature) == tag);
+    CHECK(decoded.verify(msg, ring.sign_view(0, signer, message)) == tag);
+    CHECK(!decoded.verify_view(message.first(2), signature));
+    CHECK(decoded.verify_view({}, ring.sign(0, signer, {})) == tag);
     CHECK(!reordered.verify(msg, sig));
     const auto moved = reordered.sign(ring_size - 1, signer, msg);
     const auto moved_tag = reordered.verify(msg, moved);

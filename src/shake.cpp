@@ -41,7 +41,8 @@ uint8_t get_byte(const std::array<uint64_t, 25>& s, std::size_t i) { return uint
 
 Shake128::Shake128(std::span<const uint8_t> in) : Shake128(in, {}) {}
 
-Shake128::Shake128(std::span<const uint8_t> prefix, std::span<const uint16_t> words) {
+Shake128::Shake128(std::span<const uint8_t> prefix, std::span<const uint16_t> words,
+                   std::span<const uint8_t> suffix) {
     std::size_t i = 0;
     auto absorb = [&](uint8_t v) {
         xor_byte(s, i++, v);
@@ -52,6 +53,7 @@ Shake128::Shake128(std::span<const uint8_t> prefix, std::span<const uint16_t> wo
         absorb(uint8_t(w));
         absorb(uint8_t(w >> 8));
     }
+    for (auto v : suffix) absorb(v);
     xor_byte(s, i, 0x1f);
     xor_byte(s, RATE - 1, 0x80);
 }

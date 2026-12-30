@@ -16,7 +16,7 @@ inline uint32_t selection_mask(std::size_t position, std::size_t selected) {
 
 // The returned proof vector starts with the supplied prefix, followed by the raw proof.
 Signature sign_with_prefix(const PublicParams& pp, const Ring& ring, const Seed& digest,
-                           std::size_t index, const SecretKey& sk, const std::vector<uint8_t>& msg,
+                           std::size_t index, const SecretKey& sk, std::span<const uint8_t> msg,
                            const Seed& rnd, std::vector<uint8_t> prefix, SignStats* stats = nullptr);
 
 // Both fields are borrowed only for the duration of verify_view.
@@ -25,6 +25,6 @@ struct SignatureView {
     std::span<const uint8_t> proof;
 };
 bool verify_view(const PublicParams& pp, const Ring& ring, const Seed& digest,
-                 const std::vector<uint8_t>& msg, SignatureView sig);
+                 std::span<const uint8_t> msg, SignatureView sig);
 
 } // namespace bloom::detail

@@ -110,6 +110,13 @@ public:
     [[nodiscard]] std::optional<VerifiedTag> verify(const Bytes& message,
                                                    std::span<const std::uint8_t> signature) const;
 
+    // Same operations on contiguous slices. Keep the bytes alive and unchanged
+    // until the call returns. No message-sized copy is made.
+    [[nodiscard]] Bytes sign_view(std::size_t index, const SigningKey& key,
+                                  std::span<const std::uint8_t> message) const;
+    [[nodiscard]] std::optional<VerifiedTag> verify_view(std::span<const std::uint8_t> message,
+                                                        std::span<const std::uint8_t> signature) const;
+
 private:
     static PreparedRing prepare(Profile profile, auto key_at);
     struct State;

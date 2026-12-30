@@ -200,6 +200,10 @@ Bytes PreparedRing::encode() const {
 }
 
 Bytes PreparedRing::sign(std::size_t index, const SigningKey& key, const Bytes& message) const {
+    return sign_view(index, key, message);
+}
+
+Bytes PreparedRing::sign_view(std::size_t index, const SigningKey& key, View message) const {
     const auto& pair = key.material().pair;
     const auto& ring = state_->ring;
     // Check membership without using the signer index as a memory offset.
@@ -228,6 +232,10 @@ Bytes PreparedRing::sign(std::size_t index, const SigningKey& key, const Bytes& 
 }
 
 std::optional<VerifiedTag> PreparedRing::verify(const Bytes& message, View encoded) const {
+    return verify_view(message, encoded);
+}
+
+std::optional<VerifiedTag> PreparedRing::verify_view(View message, View encoded) const {
     if (encoded.size() <= signature_prefix_size || encoded.size() > max_signature_bytes ||
         !matches(encoded, sig_header(profile())))
         return std::nullopt;

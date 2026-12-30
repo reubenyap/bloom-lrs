@@ -36,6 +36,11 @@ int main() {
     Shake128 y(in);
     y.squeeze(out);
     assert(hex(std::span(out).subspan(168)) == "635b9775fc9cb1027c1e431756302e109614ff269d8415f43b504fbdff98605f");
+    for (std::size_t split : {0, 167, 168, 169, 200}) {
+        std::vector<uint8_t> joined(out.size());
+        Shake128(std::span(in).first(split), {}, std::span(in).subspan(split)).squeeze(joined);
+        assert(joined == out);
+    }
 
     // Compare the streamed digest to the old byte encoding around 168-byte rate boundaries.
     for (std::size_t n : {1, 81, 82, 83, 165, 166, 167, 512}) {
