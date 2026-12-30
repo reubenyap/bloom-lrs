@@ -1,7 +1,8 @@
 #include "bloom/arith.h"
 
 #include <algorithm>
-#include <thread>
+#include <atomic>
+#include <future>
 
 namespace bloom {
 
@@ -56,7 +57,7 @@ namespace {
 
 constexpr uint32_t NP[3] = {2013265921, 1811939329, 2113929217}; // primes = 1 mod 128, < 2^31
 
-uint32_t powmod(uint64_t b, uint64_t e, uint32_t p) {
+constexpr uint32_t powmod(uint64_t b, uint64_t e, uint32_t p) {
     uint64_t r = 1;
     for (b %= p; e; e >>= 1, b = b * b % p) if (e & 1) r = r * b % p;
     return uint32_t(r);
@@ -67,7 +68,7 @@ struct NttTables {
     uint32_t inv_p0_mod_p1, inv_p0p1_mod_p2, p0p1_mod_q;
     unsigned __int128 half;
     uint32_t P_mod_q;
-    NttTables() {
+    constexpr NttTables() {
         for (int i = 0; i < 3; i++) {
             const uint32_t p = NP[i];
             uint32_t psi = 0;
@@ -91,7 +92,7 @@ struct NttTables {
         P_mod_q = uint32_t(P % Q);
     }
 };
-const NttTables T;
+constexpr NttTables T;
 
 // Shoup multiplication by a fixed w with wq = floor(w 2^32 / p): a * w mod p for a < 2^32, p < 2^31.
 template <uint32_t p>
@@ -190,7 +191,7 @@ Poly from_ntt(const NttPoly& in) {
 
 namespace {
 
-unsigned fold_threads = 1;
+std::atomic<unsigned> fold_threads{1};
 constexpr std::size_t MAXLEN = 128;
 
 // Centred phi (|phi| <= p/2) against the byte halves of a column: each sum is below 128 * 2^15 * 2^8 = 2^30,
@@ -215,12 +216,15 @@ std::vector<int16_t> centre(std::span<const uint16_t> phi) {
 }
 
 template <class F>
-void parallel_for(std::size_t n, const F& f) {
-    const std::size_t t = std::min<std::size_t>(fold_threads, n / 512 + 1);
+void parallel_for(std::size_t n, unsigned threads, const F& f) {
+    const std::size_t t = std::min<std::size_t>(threads ? threads : fold_threads.load(), n / 512 + 1);
     if (t <= 1) { f(0, n); return; }
-    std::vector<std::thread> pool;
-    for (std::size_t i = 0; i < t; i++) pool.emplace_back([&, i] { f(n * i / t, n * (i + 1) / t); });
-    for (auto& th : pool) th.join();
+    std::vector<std::future<void>> jobs;
+    jobs.reserve(t - 1);
+    for (std::size_t i = 0; i < t - 1; ++i)
+        jobs.push_back(std::async(std::launch::async, f, n * i / t, n * (i + 1) / t));
+    f(n * (t - 1) / t, n);
+    for (auto& job : jobs) job.get();
 }
 
 } // namespace
@@ -231,18 +235,23 @@ std::vector<uint16_t> fold(std::span<const uint16_t> phi, std::size_t rows, std:
     const std::size_t ncols = cols.size() / len;
     const auto ph = centre(phi);
     std::vector<uint16_t> out(rows * ncols);
-    parallel_for(ncols, [&](std::size_t lo, std::size_t hi) {
+    parallel_for(ncols, 0, [&](std::size_t lo, std::size_t hi) {
         for (std::size_t c = lo; c < hi; c++) dots(ph.data(), rows, len, &cols[c * len], &out[c], ncols);
     });
     return out;
 }
 
 std::vector<uint16_t> fold_step(std::span<const uint16_t> phi, std::span<const uint16_t> cols, std::size_t len) {
+    return detail::fold_step_with_threads(phi, cols, len, 0);
+}
+
+std::vector<uint16_t> detail::fold_step_with_threads(std::span<const uint16_t> phi, std::span<const uint16_t> cols,
+                                                     std::size_t len, unsigned threads) {
     constexpr std::size_t L = 8, DT = 8;
     const std::size_t M = cols.size() / len / DT;
     const auto ph = centre(phi);
     std::vector<uint16_t> out(M * L * DT);
-    parallel_for(M, [&](std::size_t lo, std::size_t hi) {
+    parallel_for(M, threads, [&](std::size_t lo, std::size_t hi) {
         for (std::size_t r = lo; r < hi; r++)
             for (std::size_t a = 0; a < DT; a++) dots(ph.data(), L, len, &cols[(a * M + r) * len], &out[r * L * DT + a], DT);
     });

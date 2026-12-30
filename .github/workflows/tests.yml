@@ -1,0 +1,60 @@
+name: C++ tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy: &platforms
+      fail-fast: false
+      matrix:
+        include:
+          - {id: gcc, os: ubuntu-24.04, cxx: g++}
+          - {id: clang, os: ubuntu-24.04, cxx: clang++}
+          - {id: apple, os: macos-26, cxx: clang++}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      CXX: ${{ matrix.cxx }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check generated Gaussian tables
+        if: matrix.id == 'gcc'
+        run: python3 tools/gen_gaussian.py && git diff --exit-code -- src/gaussian_tables.h
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBLOOM_LRS_BUILD_APP=ON
+      - run: cmake --build build --parallel 2
+      - run: ctest --test-dir build --output-on-failure
+      - run: ./build/test_lrs 3
+      - run: EXPORT_CASE=public sh tests/installed.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wallet-${{ matrix.id }}
+          path: public/
+          if-no-files-found: error
+          retention-days: 1
+
+  interop:
+    needs: test
+    strategy: *platforms
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      CXX: ${{ matrix.cxx }}
+      BUILD_SHARED_LIBS: "ON"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: wallet-*
+          path: incoming
+      # Explicit paths make a missing producer fail the job.
+      - run: sh tests/installed.sh incoming/wallet-gcc incoming/wallet-clang incoming/wallet-apple

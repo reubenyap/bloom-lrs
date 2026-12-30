@@ -1,4 +1,5 @@
 #include "bloom/shake.h"
+#include "wipe.h"
 
 #include <bit>
 
@@ -36,15 +37,24 @@ uint8_t get_byte(const std::array<uint64_t, 25>& s, std::size_t i) { return uint
 
 } // namespace
 
-Shake128::Shake128(std::span<const uint8_t> in) {
+Shake128::Shake128(std::span<const uint8_t> in) : Shake128(in, {}) {}
+
+Shake128::Shake128(std::span<const uint8_t> prefix, std::span<const uint16_t> words) {
     std::size_t i = 0;
-    for (uint8_t v : in) {
+    auto absorb = [&](uint8_t v) {
         xor_byte(s, i++, v);
         if (i == RATE) { keccak_f(s); i = 0; }
+    };
+    for (auto v : prefix) absorb(v);
+    for (auto w : words) {
+        absorb(uint8_t(w));
+        absorb(uint8_t(w >> 8));
     }
     xor_byte(s, i, 0x1f);
     xor_byte(s, RATE - 1, 0x80);
 }
+
+Shake128::~Shake128() { detail::wipe(s); }
 
 void Shake128::squeeze(std::span<uint8_t> out) {
     for (uint8_t& o : out) {

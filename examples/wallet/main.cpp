@@ -1,0 +1,73 @@
+// Demo only. The two test wallets store unencrypted keys on disk.
+#include <bloom/application.h>
+#include "../files.h"
+
+#include <charconv>
+#include <cstdio>
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+#include <string_view>
+#include <system_error>
+#include <vector>
+
+#include <sys/stat.h>
+
+using namespace bloom::app;
+namespace fs = std::filesystem;
+
+static void write_new(const fs::path& path, const Bytes& bytes) {
+    // Exclusive creation, even if a previous demo already wrote this path.
+    auto* file = std::fopen(path.c_str(), "wbx");
+    if (!file) throw std::runtime_error("Cannot create new file " + path.string());
+    const auto written = std::fwrite(bytes.data(), 1, bytes.size(), file);
+    if (std::fclose(file) != 0 || written != bytes.size()) {
+        std::remove(path.c_str());
+        throw std::runtime_error("Cannot write " + path.string());
+    }
+}
+
+static void init(const fs::path& directory) {
+    if (::mkdir(directory.c_str(), 0700) != 0)
+        throw std::runtime_error("Cannot create new directory " + directory.string());
+
+    std::vector<PublicKey> keys;
+    keys.reserve(ring_size);
+    for (std::size_t i = 0; i < ring_size; ++i) {
+        const auto key = SigningKey::generate();
+        keys.push_back(key.public_key());
+        if (i == 0) write_new(directory / "alice.key", key.backup());
+        if (i == 1) write_new(directory / "bob.key", key.backup());
+    }
+    write_new(directory / "ring.bin", PreparedRing::from_keys(keys).encode());
+}
+
+static std::size_t parse_index(std::string_view text) {
+    std::size_t index;
+    const auto end = text.data() + text.size();
+    const auto [pos, error] = std::from_chars(text.data(), end, index);
+    if (error != std::errc{} || pos != end || index >= ring_size)
+        throw std::invalid_argument("Invalid ring index");
+    return index;
+}
+
+int main(int argc, char** argv) try {
+    ::umask(0077);
+    if (argc == 3 && std::string_view(argv[1]) == "init") {
+        init(argv[2]);
+    } else if (argc == 7 && std::string_view(argv[1]) == "sign") {
+        const auto index = parse_index(argv[4]);
+        const auto key = SigningKey::restore(demo::read_file(argv[2], wallet_size));
+        const auto ring = demo::read_ring(argv[3]);
+        const auto message = demo::read_file(argv[5], demo::max_message_bytes);
+        write_new(argv[6], ring.sign(index, key, message));
+    } else {
+        std::cerr << "Usage: bloom-wallet init NEW_DIRECTORY\n"
+                     "       bloom-wallet sign KEY_FILE RING_FILE INDEX MESSAGE_FILE NEW_SIGNATURE_FILE\n";
+        return 2;
+    }
+    return 0;
+} catch (const std::exception& error) {
+    std::cerr << "bloom-wallet: " << error.what() << '\n';
+    return 2;
+}

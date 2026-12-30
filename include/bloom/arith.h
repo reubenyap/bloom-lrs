@@ -62,4 +62,10 @@ std::vector<uint16_t> fold_step(std::span<const uint16_t> phi, std::span<const u
 
 void set_fold_threads(unsigned n); // default 1; the kernels split columns across threads for large rings
 
+namespace detail {
+// A nonzero signing budget overrides set_fold_threads for this step only.
+std::vector<uint16_t> fold_step_with_threads(std::span<const uint16_t> phi, std::span<const uint16_t> cols,
+                                             std::size_t len, unsigned threads);
+}
+
 } // namespace bloom

@@ -2,26 +2,11 @@
 #undef NDEBUG
 #include <cassert>
 #include <cstdio>
-#include <string>
 
-#include "bloom/arith.h"
-#include "bloom/shake.h"
+#include "bloom/lrs.h"
+#include "hex.h"
 
 using namespace bloom;
-
-static std::string hex(std::span<const uint8_t> b) {
-    std::string s;
-    char t[3];
-    for (uint8_t v : b) { std::snprintf(t, sizeof t, "%02x", v); s += t; }
-    return s;
-}
-
-static std::string shake_hex(std::span<const uint8_t> in, std::size_t n) {
-    std::vector<uint8_t> out(n);
-    Shake128 x(in);
-    x.squeeze(out);
-    return hex(out);
-}
 
 static Poly random_poly(Shake128& x) {
     Poly a;
@@ -51,6 +36,21 @@ int main() {
     Shake128 y(in);
     y.squeeze(out);
     assert(hex(std::span(out).subspan(168)) == "635b9775fc9cb1027c1e431756302e109614ff269d8415f43b504fbdff98605f");
+
+    // Compare the streamed digest to the old byte encoding around 168-byte rate boundaries.
+    for (std::size_t n : {1, 81, 82, 83, 165, 166, 167, 512}) {
+        Ring ring{1, {}};
+        std::vector<uint8_t> encoded{'r', 'i', 'n', 'g'};
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto c = uint16_t(1 + (i * 997) % (P - 1));
+            ring.coeffs.push_back(c);
+            encoded.push_back(uint8_t(c));
+            encoded.push_back(uint8_t(c >> 8));
+        }
+        Seed expected;
+        Shake128(encoded).squeeze(expected);
+        assert(ring_digest(ring) == expected);
+    }
 
     Shake128 x(abc);
     for (int i = 0; i < 1000; i++) assert(x.uniform_mod(P) < P && x.uniform_mod(Q) < Q);
@@ -85,7 +85,7 @@ int main() {
     }
 
     // fold and fold_step against direct per-entry computations mod p.
-    const std::size_t len = 128, ncols = 8 * 40;
+    const std::size_t len = 128, ncols = 8 * 1025; // three uneven partitions in both kernels
     std::vector<uint16_t> cols(ncols * len), phi(8 * len);
     for (auto& v : cols) v = uint16_t(x.uniform_mod(P));
     for (auto& v : phi) v = uint16_t(x.uniform_mod(P));
@@ -95,7 +95,8 @@ int main() {
         for (std::size_t r = 0; r < len; r++) s += uint64_t(phi[i * len + r]) * cols[c * len + r];
         return uint16_t(s % P);
     };
-    const auto f = fold(phi, 8, cols, len), g = fold_step(phi, cols, len);
+    const auto step = &bloom::fold_step; // Keep the original function pointer unambiguous.
+    const auto f = fold(phi, 8, cols, len), g = step(phi, cols, len);
     const std::size_t M = ncols / 8;
     for (std::size_t i = 0; i < 8; i++)
         for (std::size_t c = 0; c < ncols; c++) {
