@@ -33,9 +33,16 @@ node="$work/node/bloom-node"
     "$wallet" sign alice.key ring.bin 0 second again.sig
     "$wallet" sign bob.key ring.bin 1 first bob.sig
 
-    # An empty message is valid. Reading a directory must be a local error.
+    # Both ends of the allowed message size range are valid.
     : > empty
     "$wallet" sign alice.key ring.bin 0 empty empty.sig
+    dd if=/dev/zero of=limit bs=1024 count=1024 2>/dev/null
+    "$wallet" sign alice.key ring.bin 0 limit limit.sig
+    cp limit oversized
+    printf x >> oversized
+    status=0
+    "$wallet" sign alice.key ring.bin 0 oversized oversized.sig 2>error || status=$?
+    [ "$status" -eq 2 ] && [ ! -e oversized.sig ] || fail "Wallet accepted an oversized message"
     status=0
     "$wallet" sign alice.key ring.bin 0 . dir.sig 2>error || status=$?
     [ "$status" -eq 2 ] && [ ! -e dir.sig ] || fail "Wallet accepted a directory"
@@ -58,6 +65,7 @@ node="$work/node/bloom-node"
     verify second again
     verify first bob
     verify empty empty
+    verify limit limit
     cmp -s alice.tag again.tag || fail "Same key did not link"
     if cmp -s alice.tag bob.tag; then fail "Different keys linked"; fi
 
@@ -79,6 +87,8 @@ node="$work/node/bloom-node"
     expect_no_tags 2 first missing.sig
     expect_no_tags 2 . empty.sig
     expect_no_tags 2 first .
+    expect_no_tags 2 oversized limit.sig  # oversized message is a local error
+    expect_no_tags 1 first oversized      # oversized signature is invalid
     expect_no_tags 1 first alice.sig first bob.sig second again.sig
     expect_no_tags 1 first alice.sig second bob.sig
     expect_no_tags 2 first alice.sig first missing.sig
