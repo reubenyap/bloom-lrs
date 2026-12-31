@@ -10,13 +10,14 @@
 using namespace bloom::app;
 
 int main(int argc, char** argv) try {
+    const auto profile = demo::take_profile(argc, argv);
     const int count = (argc - 2) / 2;
-    if (count < 1 || count > int(ring_size) || argc % 2 != 0) {
-        std::cerr << "Usage: bloom-node RING_FILE MESSAGE_FILE SIGNATURE_FILE [MESSAGE_FILE SIGNATURE_FILE ...]\n"
-                  << "Expected 1 to " << ring_size << " message/signature pairs\n";
+    if (count < 1 || count > int(key_count(profile)) || argc % 2 != 0) {
+        std::cerr << "Usage: bloom-node [--profile 512|4096] RING_FILE MESSAGE_FILE SIGNATURE_FILE [MESSAGE_FILE SIGNATURE_FILE ...]\n"
+                  << "Expected 1 to " << key_count(profile) << " message/signature pairs\n";
         return 2;
     }
-    const auto ring = demo::read_ring(argv[1]);
+    const auto ring = demo::read_ring(argv[1], profile);
     std::set<VerifiedTag> seen;
     // Set iterators stay valid on insertion. Keep input order without copying tags.
     std::vector<std::set<VerifiedTag>::iterator> order;

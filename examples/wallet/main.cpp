@@ -43,13 +43,14 @@ static void write_new(const fs::path& path, const Bytes& bytes) {
     }
 }
 
-static void init(const fs::path& directory) {
+static void init(const fs::path& directory, Profile profile) {
     if (::mkdir(directory.c_str(), 0700) != 0)
         throw std::runtime_error("Cannot create new directory " + directory.string());
 
     std::vector<PublicKey> keys;
-    keys.reserve(ring_size);
-    for (std::size_t i = 0; i < ring_size; ++i) {
+    const auto count = key_count(profile);
+    keys.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
         const auto key = SigningKey::generate();
         keys.push_back(key.public_key());
         if (i < 2) {
@@ -57,31 +58,32 @@ static void init(const fs::path& directory) {
             write_new(directory / (i == 0 ? "alice.key" : "bob.key"), backup.bytes);
         }
     }
-    write_new(directory / "ring.bin", PreparedRing::from_keys(keys).encode());
+    write_new(directory / "ring.bin", PreparedRing::from_keys(keys, profile).encode());
 }
 
-static std::size_t parse_index(std::string_view text) {
+static std::size_t parse_index(std::string_view text, Profile profile) {
     std::size_t index;
     const auto end = text.data() + text.size();
     const auto [pos, error] = std::from_chars(text.data(), end, index);
-    if (error != std::errc{} || pos != end || index >= ring_size)
+    if (error != std::errc{} || pos != end || index >= key_count(profile))
         throw std::invalid_argument("Invalid ring index");
     return index;
 }
 
 int main(int argc, char** argv) try {
     ::umask(0077);
+    const auto profile = demo::take_profile(argc, argv);
     if (argc == 3 && std::string_view(argv[1]) == "init") {
-        init(argv[2]);
+        init(argv[2], profile);
     } else if (argc == 7 && std::string_view(argv[1]) == "sign") {
-        const auto index = parse_index(argv[4]);
+        const auto index = parse_index(argv[4], profile);
         const auto key = read_key(argv[2]);
-        const auto ring = demo::read_ring(argv[3]);
+        const auto ring = demo::read_ring(argv[3], profile);
         const auto message = demo::read_file(argv[5], demo::max_message_bytes);
         write_new(argv[6], ring.sign(index, key, message));
     } else {
-        std::cerr << "Usage: bloom-wallet init NEW_DIRECTORY\n"
-                     "       bloom-wallet sign KEY_FILE RING_FILE INDEX MESSAGE_FILE NEW_SIGNATURE_FILE\n";
+        std::cerr << "Usage: bloom-wallet [--profile 512|4096] init NEW_DIRECTORY\n"
+                     "       bloom-wallet [--profile 512|4096] sign KEY_FILE RING_FILE INDEX MESSAGE_FILE NEW_SIGNATURE_FILE\n";
         return 2;
     }
     return 0;

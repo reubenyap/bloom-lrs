@@ -10,11 +10,24 @@
 #include <stdexcept>
 #include <streambuf>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace demo {
 
 inline constexpr std::size_t max_message_bytes = 1024 * 1024;
+
+// Select the expected profile locally, before opening any files.
+inline bloom::app::Profile take_profile(int& argc, char**& argv) {
+    using bloom::app::Profile;
+    if (argc < 2 || std::string_view(argv[1]) != "--profile") return Profile::ring_512;
+    const std::string_view size = argc >= 3 ? argv[2] : "";
+    if (size != "512" && size != "4096")
+        throw std::invalid_argument("Expected --profile 512 or --profile 4096");
+    argc -= 2;
+    argv += 2;
+    return size == "4096" ? Profile::ring_4096 : Profile::ring_512;
+}
 
 inline auto open_input(const char* path) {
     std::unique_ptr<std::FILE, decltype(&std::fclose)> file(std::fopen(path, "rb"), std::fclose);
@@ -40,11 +53,11 @@ private:
     char data_[4096];
 };
 
-inline bloom::app::PreparedRing read_ring(const char* path) {
+inline bloom::app::PreparedRing read_ring(const char* path, bloom::app::Profile profile) {
     auto file = open_input(path);
     RingBuffer buffer(file.get());
     std::istream input(&buffer);
-    return bloom::app::PreparedRing::read(input);
+    return bloom::app::PreparedRing::read(input, profile);
 }
 
 // Read one extra byte to distinguish a complete file from an oversized prefix.
