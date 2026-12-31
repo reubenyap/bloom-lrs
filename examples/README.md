@@ -13,7 +13,8 @@ There is no wallet encryption, network protocol or persistent spent database.
 
 For an automated check, run `sh tests/installed.sh` from the repository root.
 It builds and relocates an installation in a temporary directory, runs both
-programs, checks linkability and failure paths, and removes the test data.
+programs with both profiles, checks linkability and failure paths, and
+removes the test data.
 
 For an interactive run, start at the repository root on macOS or Linux with a
 single-configuration CMake generator, CMake 3.22+, a C++20 compiler supporting
@@ -59,7 +60,8 @@ cmp -s "$data/a.tag" "$data/b.tag" && echo "Alice's two signatures link"
 if ! cmp -s "$data/a.tag" "$data/c.tag"; then echo "Bob has a different tag"; fi
 ```
 
-To check several inputs together, pass 1 to 512 message/signature pairs.
+To check several inputs together, pass 1 to 512 message/signature pairs
+for the default profile or up to 4,096 for the larger profile.
 The node prepares the ring once and verifies each pair separately.
 
 ```sh
@@ -75,6 +77,20 @@ missing file or incomplete pair gives exit 2. The node waits until every check
 passes before writing any tags. Use the output only on exit 0. Diagnostics go
 to stderr. Remove the throwaway directory after testing.
 
+### Using 4,096 keys
+
+Both programs default to `--profile 512`. For a larger ring, pass
+`--profile 4096` first on every invocation. Each program checks the ring
+against your selection. A ring profile mismatch gives exit 2.
+
+```sh
+large=$(mktemp -d)/demo
+"$wallet" --profile 4096 init "$large"
+printf 'first payment' > "$large/first"
+"$wallet" --profile 4096 sign "$large/alice.key" "$large/ring.bin" 0 "$large/first" "$large/a.sig"
+"$node" --profile 4096 "$large/ring.bin" "$large/first" "$large/a.sig"
+```
+
 ## Using the library
 
 ```cmake
@@ -82,8 +98,8 @@ find_package(bloom_lrs CONFIG REQUIRED COMPONENTS application)
 target_link_libraries(my_app PRIVATE bloom::lrs)
 ```
 
-Both demos use `PreparedRing::read(input)` on a binary stream containing exactly
-one ring. It reads one key at a time without seeking, and requires EOF after
+Both demos use `PreparedRing::read(input, profile)` on a binary stream with
+exactly one ring. It reads one key at a time without seeking and requires EOF after
 the last key. Use `PreparedRing::decode(bytes)` for a ring already in memory.
 The snapshot retains the ordered coefficients and digest after the input closes.
 

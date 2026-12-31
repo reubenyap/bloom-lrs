@@ -31,7 +31,7 @@ node="$work/node/bloom-node"
     printf 'payment\000\002' > second
     "$wallet" sign alice.key ring.bin 0 first alice.sig
     "$wallet" sign alice.key ring.bin 0 second again.sig
-    "$wallet" sign bob.key ring.bin 1 first bob.sig
+    "$wallet" --profile 512 sign bob.key ring.bin 1 first bob.sig
 
     dd if=alice.key of=short.key bs=1 count=39 2>/dev/null
     cp alice.key long.key
@@ -103,6 +103,24 @@ node="$work/node/bloom-node"
     expect_no_tags 1 first alice.sig second bob.sig
     expect_no_tags 2 first alice.sig first missing.sig
     expect_no_tags 2 first alice.sig second
+
+    status=0
+    "$wallet" --profile 1024 init unknown 2>error || status=$?
+    [ "$status" -eq 2 ] && [ ! -e unknown ] || fail "Wallet accepted an unknown profile"
+    "$wallet" --profile 4096 init large
+    [ "$(wc -c < large/ring.bin)" -eq 1048584 ] || fail "Wrong ring size for 4096 keys"
+    "$wallet" --profile 4096 sign large/alice.key large/ring.bin 0 first large/alice.sig
+    "$node" --profile 4096 large/ring.bin first large/alice.sig > large/alice.tag
+    [ "$(wc -c < large/alice.tag)" -eq 513 ] || fail "Wrong tag length for 4096 keys"
+    expect_no_tags 1 first large/alice.sig
+
+    # A valid ring must still match the locally selected profile.
+    status=0
+    "$wallet" --profile 512 sign large/alice.key large/ring.bin 0 first wrong.sig 2>error || status=$?
+    [ "$status" -eq 2 ] && [ ! -e wrong.sig ] || fail "Wallet accepted a 4096-key ring as 512"
+    status=0
+    "$node" --profile 4096 ring.bin first alice.sig > invalid.tag 2>error || status=$?
+    [ "$status" -eq 2 ] && [ ! -s invalid.tag ] || fail "Node accepted a 512-key ring as 4096"
 )
 
 # Only exchange public data. Always run the locally built node.
@@ -110,10 +128,15 @@ if [ -n "${EXPORT_CASE:-}" ]; then
     mkdir "$EXPORT_CASE"
     data="$work/data"
     cp "$data/ring.bin" "$data/first" "$data/alice.sig" "$data/alice.tag" "$EXPORT_CASE/"
+    mkdir "$EXPORT_CASE/large"
+    cp "$data/large/ring.bin" "$data/large/alice.sig" "$data/large/alice.tag" "$EXPORT_CASE/large/"
 fi
 for dir do
     echo "Verifying wallet output from $dir"
     "$node" "$dir/ring.bin" "$dir/first" "$dir/alice.sig" > "$work/received.tag"
     cmp "$dir/alice.tag" "$work/received.tag"
+    echo "Verifying 4096-key wallet output from $dir"
+    "$node" --profile 4096 "$dir/large/ring.bin" "$dir/first" "$dir/large/alice.sig" > "$work/received.tag"
+    cmp "$dir/large/alice.tag" "$work/received.tag"
 done
 echo "Installed wallet and node tests passed"

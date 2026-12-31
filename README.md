@@ -31,8 +31,9 @@ the library, moves the installation, and builds two independent C++ projects. Th
 restores test keys and signs binary messages. The node verifies the signatures without
 the keys and returns a linkability tag only on success.
 
-The [demos](examples/README.md) use the 512-key profile and unencrypted test
-backups. Never use them for real funds.
+The [demos](examples/README.md) default to 512 keys and also support
+[`--profile 4096`](examples/README.md#using-4096-keys). They use unencrypted
+test backups. Never use them for real funds.
 
 ## Build, test, benchmark
 
